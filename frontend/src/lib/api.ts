@@ -184,6 +184,32 @@ export interface VulnAuditOut {
   vulns: VulnerabilityOut[]
 }
 
+export interface FindingOut {
+  id: string
+  scan_id: string
+  type: 'syntax' | 'lint' | 'security'
+  severity: 'error' | 'warning'
+  rule: string
+  file: string
+  line: number
+  column: number
+  message: string
+  snippet: string
+  source_tool: string
+}
+
+export interface ScanOut {
+  id: string
+  project_id: number
+  snapshot_id: string
+  status: 'running' | 'completed' | 'failed'
+  started_at: string
+  finished_at: string | null
+  files_analyzed: number
+  finding_count: number
+  error: string | null
+}
+
 export const projectApi = {
   list: () => api.get<Project[]>('/projects'),
   create: (name: string) => api.post<Project>('/projects', { name }),
@@ -203,6 +229,17 @@ export const projectApi = {
     api.post<VulnAuditOut>(`/projects/${projectId}/vuln-audits`),
   getLatestVulnAudit: (projectId: number, signal?: AbortSignal) =>
     api.get<VulnAuditOut>(`/projects/${projectId}/vuln-audits/latest`, { signal }),
+  runScan: (projectId: number) =>
+    api.post<ScanOut>(`/projects/${projectId}/scans`),
+  getLatestScan: (projectId: number, signal?: AbortSignal) =>
+    api.get<ScanOut>(`/projects/${projectId}/scans/latest`, { signal }),
+  listFindings: (projectId: number, severity?: string, type?: string, signal?: AbortSignal) => {
+    const params = new URLSearchParams()
+    if (severity) params.set('severity', severity)
+    if (type) params.set('type', type)
+    const qs = params.toString() ? `?${params.toString()}` : ''
+    return api.get<FindingOut[]>(`/projects/${projectId}/findings${qs}`, { signal })
+  },
 }
 
 export default api

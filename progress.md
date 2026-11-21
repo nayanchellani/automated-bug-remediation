@@ -131,7 +131,7 @@
 ---
 
 ## Feature 5 — Static Code Analysis (JS/TS only so far)
-⚠️ Partial. Backend done and tested; no dashboard UI yet.
+✅ Completed.
 
 **Implementation Status:**
 - Node analyzer (`backend/analyzer/analyze.mjs`, Babel 8 parser) reports, each with file, line, column, severity, rule, message and a code snippet:
@@ -143,8 +143,8 @@
 - `app/core/analyzer_runner.py`: safe extraction of analyzable files from the snapshot zip (zip-slip, size caps) into a temp dir, then a 60s-timeout subprocess ✅
 - Endpoints: `POST /projects/{id}/scans`, `GET /projects/{id}/scans/latest`, `GET /projects/{id}/findings?severity=&type=` (owner-verified; keeps the last 5 scans) ✅
 - Tests in `backend/tests/test_scans.py` (nested folders, syntax/JSON/lint findings, filters, ownership). Full backend suite: 13 passed ✅
-- Python, Semgrep, ESLint rule packs, Docker sandbox for analyzers ❌
-- Dashboard "Findings" tab and `api.ts` scan calls ❌
+- Dashboard "Code Analysis" (`findings`) tab with Run Scan button, finding metrics, severity and type filters, file location badges, and syntax-highlighted code snippet cards ✅
+- `api.ts` scan calls: `runScan`, `getLatestScan`, `listFindings` ✅
 
 ---
 

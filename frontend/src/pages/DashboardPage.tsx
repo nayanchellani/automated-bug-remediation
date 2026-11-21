@@ -11,6 +11,8 @@ import {
   type SnapshotFile,
   type VulnAuditOut,
   type VulnerabilityOut,
+  type ScanOut,
+  type FindingOut,
 } from '../lib/api'
 import {
   Key,
@@ -32,6 +34,7 @@ import {
   ChevronRight,
   ChevronDown,
   ShieldAlert,
+  Code2,
 } from 'lucide-react'
 
 // Tree node structure for collapsible directory view
@@ -194,7 +197,7 @@ export default function DashboardPage() {
   const { logout } = useAuth()
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedProject, setSelectedProject] = useState<Project | null>(null)
-  const [activeTab, setActiveTab] = useState<'incidents' | 'structure' | 'libraries' | 'security' | 'apikeys'>('incidents')
+  const [activeTab, setActiveTab] = useState<'incidents' | 'structure' | 'libraries' | 'security' | 'findings' | 'apikeys'>('incidents')
 
   // Incidents state
   const [incidents, setIncidents] = useState<Incident[]>([])
@@ -216,6 +219,15 @@ export default function DashboardPage() {
   const [loadingVulnAudit, setLoadingVulnAudit] = useState(false)
   const [runningAudit, setRunningAudit] = useState(false)
   const [vulnAuditError, setVulnAuditError] = useState<string | null>(null)
+
+  // Static Analysis Findings state
+  const [latestScan, setLatestScan] = useState<ScanOut | null>(null)
+  const [findings, setFindings] = useState<FindingOut[]>([])
+  const [loadingScan, setLoadingScan] = useState(false)
+  const [runningScan, setRunningScan] = useState(false)
+  const [scanError, setScanError] = useState<string | null>(null)
+  const [findingSeverityFilter, setFindingSeverityFilter] = useState<string>('all')
+  const [findingTypeFilter, setFindingTypeFilter] = useState<string>('all')
 
   // API Keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([])
@@ -332,6 +344,29 @@ export default function DashboardPage() {
     }
   }, [])
 
+  const loadScanAndFindings = useCallback(async (projectId: number, signal?: AbortSignal) => {
+    setLoadingScan(true)
+    setScanError(null)
+    try {
+      const scanRes = await projectApi.getLatestScan(projectId, signal)
+      if (signal?.aborted) return
+      setLatestScan(scanRes.data)
+      const findingsRes = await projectApi.listFindings(projectId, undefined, undefined, signal)
+      if (signal?.aborted) return
+      setFindings(findingsRes.data)
+    } catch (err: any) {
+      if (signal?.aborted) return
+      if (err.response?.status === 404) {
+        setLatestScan(null)
+        setFindings([])
+      } else {
+        setScanError(err.response?.data?.detail || 'Failed to load static scan')
+      }
+    } finally {
+      if (!signal?.aborted) setLoadingScan(false)
+    }
+  }, [])
+
   useEffect(() => {
     // eslint-disable-next-line -- initial fetch; setState happens after the await
     void loadProjects()
@@ -355,6 +390,9 @@ export default function DashboardPage() {
     setDependencies([])
     setVulnAudit(null)
     setVulnAuditError(null)
+    setLatestScan(null)
+    setFindings([])
+    setScanError(null)
     // Loading flags are raised here too, so the fetch effect never sets state synchronously
     const loading = projectId !== null
     setLoadingKeys(loading)
@@ -375,9 +413,10 @@ export default function DashboardPage() {
     loadSnapshot(projectId, controller.signal)
     loadDependencies(projectId, controller.signal)
     loadVulnAudit(projectId, controller.signal)
+    loadScanAndFindings(projectId, controller.signal)
 
     return () => controller.abort()
-  }, [projectId, loadApiKeys, loadIncidents, loadSnapshot, loadDependencies, loadVulnAudit])
+  }, [projectId, loadApiKeys, loadIncidents, loadSnapshot, loadDependencies, loadVulnAudit, loadScanAndFindings])
 
   // Poll incidents only while the Incidents tab is open and the browser tab is visible
   useEffect(() => {
@@ -474,6 +513,22 @@ export default function DashboardPage() {
     }
   }
 
+  const handleRunScan = async () => {
+    if (!selectedProject) return
+    try {
+      setRunningScan(true)
+      setScanError(null)
+      const res = await projectApi.runScan(selectedProject.id)
+      setLatestScan(res.data)
+      const findingsRes = await projectApi.listFindings(selectedProject.id)
+      setFindings(findingsRes.data)
+    } catch (err: any) {
+      setScanError(err.response?.data?.detail || 'Static analysis scan failed')
+    } finally {
+      setRunningScan(false)
+    }
+  }
+
   const handleCopyKey = () => {
     if (!createdKeyData) return
     const textToCopy = `TRIAGE_API_KEY=${createdKeyData.raw_key}`
@@ -563,6 +618,7 @@ export default function DashboardPage() {
           <TabButton active={activeTab === 'structure'} onClick={() => setActiveTab('structure')} icon={<Layers className="w-4 h-4" />} label="Structure" badge={snapshot ? `${snapshot.file_count} files` : undefined} />
           <TabButton active={activeTab === 'libraries'} onClick={() => setActiveTab('libraries')} icon={<Package className="w-4 h-4" />} label="Libraries" badge={dependencies.length > 0 ? String(dependencies.length) : undefined} />
           <TabButton active={activeTab === 'security'} onClick={() => setActiveTab('security')} icon={<ShieldAlert className="w-4 h-4" />} label="Security" badge={vulnAudit ? String(vulnAudit.vuln_count) : undefined} />
+          <TabButton active={activeTab === 'findings'} onClick={() => setActiveTab('findings')} icon={<Code2 className="w-4 h-4" />} label="Code Analysis" badge={latestScan ? String(latestScan.finding_count) : undefined} />
           <TabButton active={activeTab === 'apikeys'} onClick={() => setActiveTab('apikeys')} icon={<Key className="w-4 h-4" />} label="API Keys & Telemetry" />
         </div>
 
@@ -955,6 +1011,146 @@ export default function DashboardPage() {
                 ) : (
                   <div className="text-xs text-green-400 py-6 text-center border border-dashed border-green-900/50 rounded-lg bg-green-950/10">
                     ✓ No known vulnerabilities found in this snapshot's dependencies.
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {/* Static Analysis Findings Tab */}
+        {activeTab === 'findings' && (
+          <section className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-semibold tracking-tight text-white flex items-center gap-2">
+                  <Code2 className="w-4 h-4 text-sky-400" />
+                  Static Code Analysis
+                </h2>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  AST and syntax inspection of project source files for syntax errors, undeclared variables, and code flaws.
+                </p>
+              </div>
+              <button
+                onClick={handleRunScan}
+                disabled={runningScan || !snapshot}
+                className="btn-outline text-xs px-3 py-1.5 flex items-center gap-1.5 hover:bg-neutral-900 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title={!snapshot ? 'Upload a snapshot with npx triage push first' : undefined}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${runningScan ? 'animate-spin' : ''}`} />
+                {runningScan ? 'Analyzing…' : 'Run Scan'}
+              </button>
+            </div>
+
+            {scanError && (
+              <div className="p-3 bg-red-950/40 border border-red-800 text-red-300 text-xs rounded">
+                {scanError}
+              </div>
+            )}
+
+            {loadingScan && (
+              <div className="text-xs text-neutral-500 py-8 text-center">Loading scan findings…</div>
+            )}
+
+            {!loadingScan && !latestScan && !scanError && (
+              <div className="text-xs text-neutral-500 py-8 text-center border border-dashed border-[#333] rounded-lg">
+                No static analysis scans yet. Click <span className="text-white font-medium">Run Scan</span> to inspect the code.
+              </div>
+            )}
+
+            {!loadingScan && latestScan && (
+              <>
+                <div className="flex flex-wrap items-center gap-6 text-xs text-neutral-400 border border-[#2a2a2a] rounded-lg px-4 py-3 bg-neutral-950/40">
+                  <span>Status: <span className={latestScan.status === 'completed' ? 'text-green-400 font-medium' : latestScan.status === 'failed' ? 'text-red-400 font-medium' : 'text-yellow-400 font-medium'}>{latestScan.status}</span></span>
+                  <span>Files analyzed: <span className="text-white font-semibold">{latestScan.files_analyzed}</span></span>
+                  <span>Total findings: <span className="text-white font-semibold">{latestScan.finding_count}</span></span>
+                  {latestScan.finished_at && (
+                    <span>Last run: <span className="text-neutral-300">{new Date(latestScan.finished_at).toLocaleString()}</span></span>
+                  )}
+                </div>
+
+                {latestScan.error && (
+                  <div className="text-xs text-red-300 p-3 bg-red-950/30 border border-red-800 rounded">
+                    Analysis Error: {latestScan.error}
+                  </div>
+                )}
+
+                {/* Filter Controls */}
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-neutral-400">Severity:</span>
+                    <select
+                      value={findingSeverityFilter}
+                      onChange={(e) => setFindingSeverityFilter(e.target.value)}
+                      className="bg-neutral-950 border border-[#333] rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-neutral-500"
+                    >
+                      <option value="all">All Severities</option>
+                      <option value="error">Error</option>
+                      <option value="warning">Warning</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-neutral-400">Type:</span>
+                    <select
+                      value={findingTypeFilter}
+                      onChange={(e) => setFindingTypeFilter(e.target.value)}
+                      className="bg-neutral-950 border border-[#333] rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-neutral-500"
+                    >
+                      <option value="all">All Types</option>
+                      <option value="syntax">Syntax</option>
+                      <option value="lint">Lint</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Findings List */}
+                {findings
+                  .filter((f) => (findingSeverityFilter === 'all' ? true : f.severity === findingSeverityFilter))
+                  .filter((f) => (findingTypeFilter === 'all' ? true : f.type === findingTypeFilter))
+                  .length > 0 ? (
+                  <div className="space-y-3">
+                    {findings
+                      .filter((f) => (findingSeverityFilter === 'all' ? true : f.severity === findingSeverityFilter))
+                      .filter((f) => (findingTypeFilter === 'all' ? true : f.type === findingTypeFilter))
+                      .map((f) => (
+                        <div
+                          key={f.id}
+                          className="border border-[#2a2a2a] bg-neutral-950/70 rounded-lg p-4 space-y-2 hover:border-[#3a3a3a] transition-colors"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 font-mono">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                                  f.severity === 'error'
+                                    ? 'bg-rose-950/60 text-rose-300 border border-rose-800'
+                                    : 'bg-amber-950/60 text-amber-300 border border-amber-800'
+                                }`}
+                              >
+                                {f.severity}
+                              </span>
+                              <span className="text-neutral-300 font-semibold">{f.file}</span>
+                              <span className="text-neutral-500">:{f.line}:{f.column}</span>
+                            </div>
+                            <span className="text-[11px] font-mono text-neutral-400 bg-neutral-900 border border-[#333] px-2 py-0.5 rounded">
+                              {f.rule}
+                            </span>
+                          </div>
+
+                          <p className="text-xs text-neutral-200">{f.message}</p>
+
+                          {f.snippet && (
+                            <pre className="p-2.5 rounded bg-black/80 border border-[#222] text-[11px] font-mono text-neutral-300 overflow-x-auto leading-relaxed whitespace-pre-wrap">
+                              {f.snippet}
+                            </pre>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                ) : (
+                  <div className="text-xs text-neutral-400 py-6 text-center border border-dashed border-[#333] rounded-lg">
+                    {findings.length === 0
+                      ? '✓ No static analysis findings detected in this snapshot!'
+                      : 'No findings match the selected filters.'}
                   </div>
                 )}
               </>
