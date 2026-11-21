@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import { useAuth } from '../context/AuthContext'
+import { useAuth } from '../context/useAuth'
 import {
   projectApi,
   type Project,
@@ -325,7 +325,10 @@ export default function DashboardPage() {
         setVulnAuditError(err.response?.data?.detail || 'Failed to load audit')
       }
     } finally {
-      if (!signal?.aborted) setLoadingVulnAudit(false)
+      if (!signal?.aborted) {
+        setLoadingDependencies(false)
+        setLoadingVulnAudit(false)
+      }
     }
   }, [])
 

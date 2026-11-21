@@ -24,7 +24,7 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Local environment & secrets
+# Local environment & secrets (API keys live here)
 .env
 .env.local
 .env.*.local
