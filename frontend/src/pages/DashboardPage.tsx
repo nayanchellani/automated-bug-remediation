@@ -13,6 +13,7 @@ import {
   type VulnerabilityOut,
   type ScanOut,
   type FindingOut,
+  type OrchestratedScanOut,
 } from '../lib/api'
 import {
   Key,
@@ -35,6 +36,9 @@ import {
   ChevronDown,
   ShieldAlert,
   Code2,
+  Play,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react'
 
 // Tree node structure for collapsible directory view
@@ -194,7 +198,7 @@ function copyText(text: string) {
 }
 
 export default function DashboardPage() {
-  const { logout } = useAuth()
+  const { logout, accessToken } = useAuth()
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedProject, setSelectedProject] = useState<Project | null>(null)
   const [activeTab, setActiveTab] = useState<'incidents' | 'structure' | 'libraries' | 'security' | 'findings' | 'apikeys'>('incidents')
@@ -228,6 +232,12 @@ export default function DashboardPage() {
   const [scanError, setScanError] = useState<string | null>(null)
   const [findingSeverityFilter, setFindingSeverityFilter] = useState<string>('all')
   const [findingTypeFilter, setFindingTypeFilter] = useState<string>('all')
+
+  // Orchestration state
+  const [latestOrchestration, setLatestOrchestration] = useState<OrchestratedScanOut | null>(null)
+  const [runningOrchestration, setRunningOrchestration] = useState(false)
+  const [orchestrationError, setOrchestrationError] = useState<string | null>(null)
+  const [orchStages, setOrchStages] = useState<Record<string, { status: 'pending' | 'running' | 'completed' | 'failed'; message?: string }>>({})
 
   // API Keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([])
@@ -367,6 +377,17 @@ export default function DashboardPage() {
     }
   }, [])
 
+  const loadOrchestration = useCallback(async (projectId: number, signal?: AbortSignal) => {
+    try {
+      const res = await projectApi.getLatestOrchestration(projectId, signal)
+      if (signal?.aborted) return
+      setLatestOrchestration(res.data)
+    } catch {
+      if (signal?.aborted) return
+      setLatestOrchestration(null)
+    }
+  }, [])
+
   useEffect(() => {
     // eslint-disable-next-line -- initial fetch; setState happens after the await
     void loadProjects()
@@ -393,6 +414,9 @@ export default function DashboardPage() {
     setLatestScan(null)
     setFindings([])
     setScanError(null)
+    setLatestOrchestration(null)
+    setOrchestrationError(null)
+    setOrchStages({})
     // Loading flags are raised here too, so the fetch effect never sets state synchronously
     const loading = projectId !== null
     setLoadingKeys(loading)
@@ -414,9 +438,10 @@ export default function DashboardPage() {
     loadDependencies(projectId, controller.signal)
     loadVulnAudit(projectId, controller.signal)
     loadScanAndFindings(projectId, controller.signal)
+    loadOrchestration(projectId, controller.signal)
 
     return () => controller.abort()
-  }, [projectId, loadApiKeys, loadIncidents, loadSnapshot, loadDependencies, loadVulnAudit, loadScanAndFindings])
+  }, [projectId, loadApiKeys, loadIncidents, loadSnapshot, loadDependencies, loadVulnAudit, loadScanAndFindings, loadOrchestration])
 
   // Poll incidents only while the Incidents tab is open and the browser tab is visible
   useEffect(() => {
@@ -529,6 +554,86 @@ export default function DashboardPage() {
     }
   }
 
+  const handleRunFullScan = async () => {
+    if (!selectedProject) return
+    setRunningOrchestration(true)
+    setOrchestrationError(null)
+    setOrchStages({
+      init: { status: 'pending' },
+      osv_audit: { status: 'pending' },
+      static_analysis: { status: 'pending' },
+      validation: { status: 'pending' },
+    })
+
+    try {
+      const baseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
+      const resp = await fetch(`${baseUrl}/projects/${selectedProject.id}/orchestration/run`, {
+        method: 'POST',
+        headers: {
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+        credentials: 'include',
+      })
+
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}))
+        throw new Error(errData.detail || `Failed to start scan (${resp.status})`)
+      }
+
+      const reader = resp.body?.getReader()
+      if (!reader) throw new Error('ReadableStream not supported')
+
+      const decoder = new TextDecoder()
+      let buffer = ''
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+
+        const parts = buffer.split('\n\n')
+        buffer = parts.pop() || ''
+
+        for (const part of parts) {
+          const lines = part.split('\n')
+          let eventType = 'message'
+          let dataStr = ''
+          for (const line of lines) {
+            if (line.startsWith('event: ')) eventType = line.slice(7).trim()
+            else if (line.startsWith('data: ')) dataStr = line.slice(6).trim()
+          }
+          if (!dataStr) continue
+          const data = JSON.parse(dataStr)
+
+          if (eventType === 'stage_start') {
+            setOrchStages((prev) => ({
+              ...prev,
+              [data.stage]: { status: 'running', message: data.message },
+            }))
+          } else if (eventType === 'stage_complete') {
+            setOrchStages((prev) => ({
+              ...prev,
+              [data.stage]: {
+                status: data.error ? 'failed' : 'completed',
+                message: data.error || undefined,
+              },
+            }))
+          } else if (eventType === 'scan_complete') {
+            await Promise.all([
+              loadOrchestration(selectedProject.id),
+              loadVulnAudit(selectedProject.id),
+              loadScanAndFindings(selectedProject.id),
+            ])
+          }
+        }
+      }
+    } catch (err: any) {
+      setOrchestrationError(err.message || 'Orchestrated scan failed')
+    } finally {
+      setRunningOrchestration(false)
+    }
+  }
+
   const handleCopyKey = () => {
     if (!createdKeyData) return
     const textToCopy = `TRIAGE_API_KEY=${createdKeyData.raw_key}`
@@ -609,6 +714,100 @@ export default function DashboardPage() {
           <div className="p-3 bg-red-950/40 border border-red-800 text-red-300 text-xs rounded flex items-center justify-between">
             <span>{errorMsg}</span>
             <button onClick={() => setErrorMsg(null)} className="text-neutral-400 hover:text-white ml-2">×</button>
+          </div>
+        )}
+
+        {/* Unified Full Scan Orchestration Banner */}
+        {selectedProject && (
+          <div className="border border-[#262626] bg-neutral-950/60 rounded-lg p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-4">
+                <div>
+                  <div className="text-xs font-semibold text-white flex items-center gap-2">
+                    <Shield className="w-4 h-4 text-emerald-400" />
+                    Diagnostic Health Overview
+                  </div>
+                  <div className="text-[11px] text-neutral-400 mt-0.5">
+                    {latestOrchestration
+                      ? `Last full scan: ${new Date(latestOrchestration.started_at).toLocaleString()} · ${latestOrchestration.total_findings} total findings`
+                      : 'Run a full orchestrated scan across dependencies (OSV.dev) and source code (AST).'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                {latestOrchestration?.health_score !== null && latestOrchestration?.health_score !== undefined && (
+                  <div
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                      latestOrchestration.health_score >= 80
+                        ? 'bg-emerald-950/50 text-emerald-300 border-emerald-800'
+                        : latestOrchestration.health_score >= 50
+                        ? 'bg-amber-950/50 text-amber-300 border-amber-800'
+                        : 'bg-rose-950/50 text-rose-300 border-rose-800'
+                    }`}
+                  >
+                    Health Score: {latestOrchestration.health_score}/100
+                  </div>
+                )}
+
+                <button
+                  onClick={handleRunFullScan}
+                  disabled={runningOrchestration || !snapshot}
+                  title={!snapshot ? 'Push a snapshot with npx triage push first' : undefined}
+                  className="bg-white text-black hover:bg-neutral-200 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold px-3.5 py-1.5 rounded flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  {runningOrchestration ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      Scanning…
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      Run Full Scan
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {orchestrationError && (
+              <div className="p-2.5 bg-red-950/40 border border-red-800 text-red-300 text-xs rounded">
+                {orchestrationError}
+              </div>
+            )}
+
+            {(runningOrchestration || Object.keys(orchStages).length > 0) && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#222222]">
+                {[
+                  { key: 'init', label: 'Initialize' },
+                  { key: 'osv_audit', label: 'OSV Audit' },
+                  { key: 'static_analysis', label: 'Static AST' },
+                  { key: 'validation', label: 'Health Score' },
+                ].map(({ key, label }) => {
+                  const st = orchStages[key]?.status || 'pending'
+                  return (
+                    <div
+                      key={key}
+                      className="flex items-center gap-2 text-xs px-2.5 py-1.5 rounded bg-black/50 border border-[#222222]"
+                    >
+                      {st === 'completed' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : st === 'failed' ? (
+                        <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      ) : st === 'running' ? (
+                        <RefreshCw className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+                      ) : (
+                        <div className="w-3.5 h-3.5 rounded-full border border-neutral-600 shrink-0" />
+                      )}
+                      <span className={st === 'running' ? 'text-white font-medium' : 'text-neutral-400'}>
+                        {label}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
         )}
 

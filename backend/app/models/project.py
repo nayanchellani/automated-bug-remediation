@@ -17,5 +17,6 @@ class Project(Base):
     snapshots = relationship("Snapshot", back_populates="project", cascade="all, delete-orphan")
     scans = relationship("Scan", back_populates="project", cascade="all, delete-orphan")
     vuln_audits = relationship("VulnAudit", back_populates="project", cascade="all, delete-orphan")
+    orchestrated_scans = relationship("OrchestratedScan", back_populates="project", cascade="all, delete-orphan")
 
 

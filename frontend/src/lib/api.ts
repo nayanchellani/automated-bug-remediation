@@ -210,6 +210,26 @@ export interface ScanOut {
   error: string | null
 }
 
+export interface OrchestratedScanOut {
+  id: string
+  project_id: number
+  snapshot_id: string
+  status: 'pending' | 'running' | 'completed' | 'failed'
+  current_stage: string
+  health_score: number | null
+  vuln_audit_id: string | null
+  scan_id: string | null
+  total_findings: number
+  started_at: string
+  finished_at: string | null
+  error: string | null
+}
+
+export interface OrchestrationEvent {
+  event: string
+  data: Record<string, any>
+}
+
 export const projectApi = {
   list: () => api.get<Project[]>('/projects'),
   create: (name: string) => api.post<Project>('/projects', { name }),
@@ -240,6 +260,10 @@ export const projectApi = {
     const qs = params.toString() ? `?${params.toString()}` : ''
     return api.get<FindingOut[]>(`/projects/${projectId}/findings${qs}`, { signal })
   },
+  getLatestOrchestration: (projectId: number, signal?: AbortSignal) =>
+    api.get<OrchestratedScanOut>(`/projects/${projectId}/orchestration/latest`, { signal }),
+  getOrchestrationHistory: (projectId: number, signal?: AbortSignal) =>
+    api.get<OrchestratedScanOut[]>(`/projects/${projectId}/orchestration/history`, { signal }),
 }
 
 export default api

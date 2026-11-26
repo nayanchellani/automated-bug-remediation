@@ -18,6 +18,7 @@ import app.models.dependency  # noqa: F401
 import app.models.scan  # noqa: F401
 import app.models.finding  # noqa: F401
 import app.models.vuln_audit  # noqa: F401
+import app.models.orchestrated_scan  # noqa: F401
 
 config = context.config
 

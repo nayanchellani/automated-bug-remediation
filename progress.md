@@ -171,7 +171,19 @@
 
 ---
 
-## Features 6–10
+## Feature 6 — Run Scan Orchestration (SSE & Unified Scoring)
+✅ Completed.
+
+**Implementation:**
+- `backend/app/models/orchestrated_scan.py` & migration `006_orchestrated_scans.py` — `orchestrated_scans` table linking `vuln_audit_id`, `scan_id`, `health_score`, `current_stage`, and `total_findings`.
+- `backend/app/core/orchestrator.py` — async orchestration pipeline running OSV dependency audit and static AST analysis concurrently via `asyncio.gather`, computing a 0–100 health score, and yielding SSE events (`stage_start`, `stage_complete`, `scan_complete`).
+- `backend/app/api/routers/orchestration.py` — `POST /projects/{id}/orchestration/run` (SSE `text/event-stream`), `GET /projects/{id}/orchestration/latest`, `GET /projects/{id}/orchestration/history`.
+- `frontend/src/lib/api.ts` & `frontend/src/pages/DashboardPage.tsx` — Unified **Diagnostic Health Overview** banner with **Run Full Scan** button, live 4-stage SSE progress stepper, and color-coded Health Score badge.
+- `backend/tests/test_orchestration.py` — tests for health score bounds, SSE event stream, history/latest endpoints, and ownership checks.
+
+---
+
+## Features 7–10
 ❌ Not started. Defined in `memory.md`.
 
 ---
