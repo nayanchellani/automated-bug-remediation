@@ -230,6 +230,19 @@ export interface OrchestrationEvent {
   data: Record<string, any>
 }
 
+export interface IncidentContextOut {
+  incident: Incident
+  stack: string
+  snapshot_id: string | null
+  matched_file: string | null
+  enclosing_symbol: string | null
+  start_line: number | null
+  end_line: number | null
+  imports: string[]
+  code_slice: string | null
+  correlated_findings: FindingOut[]
+}
+
 export const projectApi = {
   list: () => api.get<Project[]>('/projects'),
   create: (name: string) => api.post<Project>('/projects', { name }),
@@ -241,6 +254,8 @@ export const projectApi = {
   revokeApiKey: (projectId: number, keyId: number) => api.delete<{ message: string; id: number }>(`/projects/${projectId}/api-keys/${keyId}`),
   listIncidents: (projectId: number, limit = 20, offset = 0, signal?: AbortSignal) =>
     api.get<Incident[]>(`/projects/${projectId}/incidents?limit=${limit}&offset=${offset}`, { signal }),
+  getIncidentContext: (projectId: number, incidentId: number, signal?: AbortSignal) =>
+    api.get<IncidentContextOut>(`/projects/${projectId}/incidents/${incidentId}/context`, { signal }),
   getLatestSnapshot: (projectId: number, signal?: AbortSignal) =>
     api.get<Snapshot>(`/projects/${projectId}/snapshots/latest`, { signal }),
   getDependencies: (projectId: number, signal?: AbortSignal) =>

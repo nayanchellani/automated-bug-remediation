@@ -10,10 +10,14 @@ from app.models.user import User
 from app.models.project import Project
 from app.models.api_key import ApiKey
 from app.models.error_event import ErrorEvent
+from app.models.snapshot import Snapshot
+from app.models.scan import Scan
+from app.models.finding import Finding
 from app.schemas.project import ProjectCreate, ProjectOut
 from app.schemas.api_key import ApiKeyOut, ApiKeyCreatedOut
-from app.schemas.ingest import IncidentOut
+from app.schemas.ingest import IncidentOut, IncidentContextOut
 from app.core.security import generate_api_key
+from app.core.context_slicer import match_snapshot_path, read_file_from_snapshot, slice_code_context, normalize_raw_path
 
 router = APIRouter()
 
@@ -194,4 +198,87 @@ async def list_project_incidents(
         .offset(offset)
     )
     return incidents_res.scalars().all()
+
+
+@router.get("/{project_id}/incidents/{incident_id}/context", response_model=IncidentContextOut)
+async def get_incident_context(
+    project_id: int,
+    incident_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    inc_res = await db.execute(
+        select(ErrorEvent).where(ErrorEvent.id == incident_id, ErrorEvent.project_id == project.id)
+    )
+    incident = inc_res.scalar_one_or_none()
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    snap_res = await db.execute(
+        select(Snapshot)
+        .where(Snapshot.project_id == project.id)
+        .order_by(Snapshot.created_at.desc())
+        .limit(1)
+    )
+    snapshot = snap_res.scalar_one_or_none()
+
+    matched_file = None
+    enclosing_symbol = None
+    start_line = None
+    end_line = None
+    imports: List[str] = []
+    code_slice = None
+
+    if snapshot and incident.file:
+        matched_file = match_snapshot_path(incident.file, snapshot.tree or [])
+        if matched_file:
+            code = read_file_from_snapshot(snapshot.archive_path, matched_file)
+            if code is not None:
+                sliced = slice_code_context(code, matched_file, incident.line)
+                enclosing_symbol = sliced["enclosing_symbol"]
+                start_line = sliced["start_line"]
+                end_line = sliced["end_line"]
+                imports = sliced["imports"]
+                code_slice = sliced["code_slice"]
+
+    # Correlate with latest static scan findings
+    correlated_findings: List[Finding] = []
+    scan_res = await db.execute(
+        select(Scan)
+        .where(Scan.project_id == project.id)
+        .order_by(Scan.started_at.desc())
+        .limit(1)
+    )
+    latest_scan = scan_res.scalar_one_or_none()
+    target_match = matched_file or normalize_raw_path(incident.file)
+    if latest_scan and target_match:
+        findings_res = await db.execute(
+            select(Finding).where(Finding.scan_id == latest_scan.id)
+        )
+        all_findings = findings_res.scalars().all()
+        for f in all_findings:
+            f_norm = f.file.replace("\\", "/").lstrip("./")
+            if f_norm == target_match or target_match.endswith("/" + f_norm) or f_norm.endswith("/" + target_match):
+                if incident.line is None or abs(f.line - incident.line) <= 10:
+                    correlated_findings.append(f)
+
+    return IncidentContextOut(
+        incident=incident,
+        stack=incident.stack,
+        snapshot_id=snapshot.id if snapshot else None,
+        matched_file=matched_file,
+        enclosing_symbol=enclosing_symbol,
+        start_line=start_line,
+        end_line=end_line,
+        imports=imports,
+        code_slice=code_slice,
+        correlated_findings=correlated_findings,
+    )
 

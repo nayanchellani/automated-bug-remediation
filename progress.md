@@ -183,7 +183,19 @@
 
 ---
 
-## Features 7–10
+## Feature 7 — Runtime Correlation & Context Slicing
+✅ Completed.
+
+**Implementation:**
+- `backend/analyzer/slice_context.mjs` — Babel AST context slicer returning enclosing function/route symbol, line bounds, and top-level imports.
+- `backend/app/core/context_slicer.py` — runtime path/URL normalizer & suffix matcher (`match_snapshot_path`), safe single-file zip reader (`read_file_from_snapshot`), and AST/Python context slicer (`slice_code_context`).
+- `backend/app/schemas/ingest.py` & `backend/app/api/routers/projects.py` — `GET /projects/{id}/incidents/{incident_id}/context` returning `IncidentContextOut` with AST-sliced code, imports, stack trace, and correlated static `Finding`s.
+- `frontend/src/lib/api.ts` & `frontend/src/pages/DashboardPage.tsx` — clickable rows in **Runtime Incidents** opening an **Incident Context & AST Slice** modal showing the sliced code, enclosing symbol, imports, stack trace, and correlated static findings.
+- `backend/tests/test_context_slicer.py` — unit and integration tests for path matching, JS/Python AST slicing, static finding correlation, and tenant scoping.
+
+---
+
+## Features 8–10
 ❌ Not started. Defined in `memory.md`.
 
 ---

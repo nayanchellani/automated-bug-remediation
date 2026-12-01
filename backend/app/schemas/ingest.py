@@ -1,5 +1,7 @@
 from datetime import datetime
+from typing import List, Optional
 from pydantic import BaseModel, Field, ConfigDict
+from app.schemas.scan import FindingOut
 
 class Frame(BaseModel):
     file: str = Field(max_length=500)
@@ -29,3 +31,16 @@ class IncidentOut(BaseModel):
     last_seen: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class IncidentContextOut(BaseModel):
+    incident: IncidentOut
+    stack: str
+    snapshot_id: Optional[str] = None
+    matched_file: Optional[str] = None
+    enclosing_symbol: Optional[str] = None
+    start_line: Optional[int] = None
+    end_line: Optional[int] = None
+    imports: List[str] = []
+    code_slice: Optional[str] = None
+    correlated_findings: List[FindingOut] = []

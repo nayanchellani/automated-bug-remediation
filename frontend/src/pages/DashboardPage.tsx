@@ -16,6 +16,7 @@ import {
   type ScanOut,
   type FindingOut,
   type OrchestratedScanOut,
+  type IncidentContextOut,
 } from '../lib/api'
 import {
   Key,
@@ -41,6 +42,7 @@ import {
   Play,
   CheckCircle2,
   XCircle,
+  X,
 } from 'lucide-react'
 
 // Tree node structure for collapsible directory view
@@ -241,6 +243,12 @@ export default function DashboardPage() {
   const [orchestrationError, setOrchestrationError] = useState<string | null>(null)
   const [orchStages, setOrchStages] = useState<Record<string, { status: 'pending' | 'running' | 'completed' | 'failed'; message?: string }>>({})
 
+  // Incident Context Modal state
+  const [selectedIncidentContext, setSelectedIncidentContext] = useState<IncidentContextOut | null>(null)
+  const [loadingIncidentContext, setLoadingIncidentContext] = useState(false)
+  const [incidentContextError, setIncidentContextError] = useState<string | null>(null)
+  const [showContextModal, setShowContextModal] = useState(false)
+
   // API Keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([])
   const [loadingKeys, setLoadingKeys] = useState(true)
@@ -419,6 +427,9 @@ export default function DashboardPage() {
     setLatestOrchestration(null)
     setOrchestrationError(null)
     setOrchStages({})
+    setSelectedIncidentContext(null)
+    setShowContextModal(false)
+    setIncidentContextError(null)
     // Loading flags are raised here too, so the fetch effect never sets state synchronously
     const loading = projectId !== null
     setLoadingKeys(loading)
@@ -475,6 +486,22 @@ export default function DashboardPage() {
     const next = Math.min(incidentLimit + INCIDENT_PAGE_SIZE, INCIDENT_MAX_LIMIT)
     setIncidentLimit(next)
     loadIncidents(projectId, next, projectControllerRef.current?.signal)
+  }
+
+  const handleInspectIncident = async (incidentId: number) => {
+    if (!selectedProject) return
+    setShowContextModal(true)
+    setLoadingIncidentContext(true)
+    setIncidentContextError(null)
+    setSelectedIncidentContext(null)
+    try {
+      const res = await projectApi.getIncidentContext(selectedProject.id, incidentId)
+      setSelectedIncidentContext(res.data)
+    } catch (err: any) {
+      setIncidentContextError(err.response?.data?.detail || 'Failed to load incident context')
+    } finally {
+      setLoadingIncidentContext(false)
+    }
   }
 
   const handleCreateProject = async (e: React.FormEvent) => {
@@ -909,7 +936,12 @@ export default function DashboardPage() {
                     </thead>
                     <tbody className="divide-y divide-[#1c1c1c]">
                       {incidents.map((item) => (
-                        <tr key={item.id} className="hover:bg-neutral-900/40 transition-colors">
+                        <tr
+                          key={item.id}
+                          onClick={() => handleInspectIncident(item.id)}
+                          className="hover:bg-neutral-900/60 transition-colors cursor-pointer"
+                          title="Click to inspect AST context & correlated findings"
+                        >
                           <td className="py-3.5 px-4 font-mono font-semibold text-rose-400">
                             {item.name}
                           </td>
@@ -1630,6 +1662,128 @@ export default function DashboardPage() {
               >
                 I have saved my key
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Incident Context & AST Slice Modal */}
+      {showContextModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0d0d0d] border border-[#333] rounded-xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-[#222] flex items-center justify-between">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Bug className="w-4 h-4 text-rose-400 shrink-0" />
+                <h3 className="text-sm font-semibold text-white truncate">
+                  {selectedIncidentContext
+                    ? `${selectedIncidentContext.incident.name}: ${selectedIncidentContext.incident.message}`
+                    : 'Incident Context & AST Slice'}
+                </h3>
+              </div>
+              <button
+                onClick={() => setShowContextModal(false)}
+                className="text-neutral-400 hover:text-white p-1 rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5 text-xs">
+              {loadingIncidentContext && (
+                <div className="py-12 text-center text-neutral-400 flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  Correlating runtime trace with snapshot AST...
+                </div>
+              )}
+
+              {incidentContextError && (
+                <div className="p-3 bg-red-950/40 border border-red-800 text-red-300 rounded">
+                  {incidentContextError}
+                </div>
+              )}
+
+              {!loadingIncidentContext && selectedIncidentContext && (
+                <>
+                  {/* Location & Enclosing Symbol */}
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono bg-black/60 border border-[#222] rounded-lg px-3.5 py-2.5">
+                    <span className="text-neutral-400">
+                      File:{' '}
+                      <span className="text-white font-semibold">
+                        {selectedIncidentContext.matched_file || selectedIncidentContext.incident.file || 'Unknown'}
+                      </span>
+                      {selectedIncidentContext.incident.line ? `:${selectedIncidentContext.incident.line}` : ''}
+                    </span>
+                    {selectedIncidentContext.enclosing_symbol && (
+                      <span className="px-2 py-0.5 rounded bg-sky-950/50 border border-sky-800 text-sky-300">
+                        Symbol: {selectedIncidentContext.enclosing_symbol}
+                      </span>
+                    )}
+                    {selectedIncidentContext.start_line && selectedIncidentContext.end_line && (
+                      <span className="text-neutral-500">
+                        (lines {selectedIncidentContext.start_line}–{selectedIncidentContext.end_line})
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Correlated Static Findings */}
+                  {selectedIncidentContext.correlated_findings.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[11px] uppercase tracking-wider text-amber-400 font-semibold">
+                        Correlated Static Analysis Findings ({selectedIncidentContext.correlated_findings.length})
+                      </div>
+                      <div className="space-y-2">
+                        {selectedIncidentContext.correlated_findings.map((f) => (
+                          <div key={f.id} className="p-3 rounded-lg bg-amber-950/20 border border-amber-800/60 space-y-1">
+                            <div className="flex items-center justify-between font-mono">
+                              <span className="text-amber-300 font-semibold">{f.rule}</span>
+                              <span className="text-neutral-400">line {f.line}:{f.column}</span>
+                            </div>
+                            <p className="text-neutral-200">{f.message}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* AST Code Slice */}
+                  <div className="space-y-2">
+                    <div className="text-[11px] uppercase tracking-wider text-neutral-400 font-semibold">
+                      AST-Scoped Code Slice
+                    </div>
+                    {selectedIncidentContext.code_slice ? (
+                      <pre className="p-3.5 rounded-lg bg-black border border-[#222] font-mono text-[11px] text-neutral-200 overflow-x-auto leading-relaxed">
+                        {selectedIncidentContext.code_slice}
+                      </pre>
+                    ) : (
+                      <div className="p-4 rounded-lg border border-dashed border-[#333] text-neutral-500 text-center">
+                        No matching file found in the latest snapshot. Push your codebase with <code className="text-neutral-300">npx triage push</code>.
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Imports */}
+                  {selectedIncidentContext.imports.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[11px] uppercase tracking-wider text-neutral-400 font-semibold">
+                        File Imports ({selectedIncidentContext.imports.length})
+                      </div>
+                      <pre className="p-3 rounded-lg bg-black/60 border border-[#222] font-mono text-[11px] text-neutral-400 overflow-x-auto leading-relaxed">
+                        {selectedIncidentContext.imports.join('\n')}
+                      </pre>
+                    </div>
+                  )}
+
+                  {/* Raw Stack Trace */}
+                  <div className="space-y-2">
+                    <div className="text-[11px] uppercase tracking-wider text-neutral-400 font-semibold">
+                      Stack Trace
+                    </div>
+                    <pre className="p-3 rounded-lg bg-black/60 border border-[#222] font-mono text-[11px] text-neutral-400 overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-40">
+                      {selectedIncidentContext.stack}
+                    </pre>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>
