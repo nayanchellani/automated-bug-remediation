@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useAuth } from '../context/useAuth'
 import {
   projectApi,
+  authApi,
+  setApiToken,
   type Project,
   type ApiKeyItem,
   type ApiKeyCreatedResponse,
@@ -198,7 +200,7 @@ function copyText(text: string) {
 }
 
 export default function DashboardPage() {
-  const { logout, accessToken } = useAuth()
+  const { logout, accessToken, setAccessToken } = useAuth()
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedProject, setSelectedProject] = useState<Project | null>(null)
   const [activeTab, setActiveTab] = useState<'incidents' | 'structure' | 'libraries' | 'security' | 'findings' | 'apikeys'>('incidents')
@@ -567,13 +569,28 @@ export default function DashboardPage() {
 
     try {
       const baseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
-      const resp = await fetch(`${baseUrl}/projects/${selectedProject.id}/orchestration/run`, {
+      let token = accessToken
+      let resp = await fetch(`${baseUrl}/projects/${selectedProject.id}/orchestration/run`, {
         method: 'POST',
         headers: {
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         credentials: 'include',
       })
+
+      if (resp.status === 401) {
+        const refreshRes = await authApi.refresh()
+        token = refreshRes.data.access_token
+        setApiToken(token)
+        setAccessToken(token)
+        resp = await fetch(`${baseUrl}/projects/${selectedProject.id}/orchestration/run`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          credentials: 'include',
+        })
+      }
 
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}))
