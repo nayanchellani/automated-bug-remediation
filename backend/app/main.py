@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
 from slowapi import _rate_limit_exceeded_handler
 
-from app.api.routers import auth, projects, sdk, ingest, snapshots, scans, vuln_audit, orchestration
+from app.api.routers import auth, projects, sdk, ingest, snapshots, scans, vuln_audit, orchestration, rag
 from app.core.config import settings
 from app.db.session import engine
 import contextlib
@@ -50,6 +50,7 @@ app.include_router(snapshots.router)
 app.include_router(scans.router)
 app.include_router(vuln_audit.router)
 app.include_router(orchestration.router)
+app.include_router(rag.router)
 
 @app.get("/health")
 async def health_check():

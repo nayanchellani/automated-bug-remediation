@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     # Static analyzer (Node). ANALYZER_DIR defaults to backend/analyzer
     ANALYZER_DIR: str | None = None
     NODE_BIN: str = "node"
+    GEMINI_API_KEY: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env")
 
