@@ -230,6 +230,31 @@ export interface OrchestrationEvent {
   data: Record<string, any>
 }
 
+export interface RagIndexOut {
+  snapshot_id: string
+  files_indexed: number
+  chunks_indexed: number
+}
+
+export interface RagStatusOut {
+  indexed_chunks: number
+  indexed_files: number
+  snapshot_id: string | null
+}
+
+export interface RagSearchHitOut {
+  id: string
+  source_file: string
+  chunk_index: number
+  content: string
+  score: number
+}
+
+export interface RagSearchOut {
+  query: string
+  results: RagSearchHitOut[]
+}
+
 export interface IncidentContextOut {
   incident: Incident
   stack: string
@@ -241,6 +266,7 @@ export interface IncidentContextOut {
   imports: string[]
   code_slice: string | null
   correlated_findings: FindingOut[]
+  related_docs: RagSearchHitOut[]
 }
 
 export const projectApi = {
@@ -279,6 +305,12 @@ export const projectApi = {
     api.get<OrchestratedScanOut>(`/projects/${projectId}/orchestration/latest`, { signal }),
   getOrchestrationHistory: (projectId: number, signal?: AbortSignal) =>
     api.get<OrchestratedScanOut[]>(`/projects/${projectId}/orchestration/history`, { signal }),
+  indexDocs: (projectId: number) =>
+    api.post<RagIndexOut>(`/projects/${projectId}/rag/index`),
+  getRagStatus: (projectId: number, signal?: AbortSignal) =>
+    api.get<RagStatusOut>(`/projects/${projectId}/rag/status`, { signal }),
+  searchDocs: (projectId: number, q: string, k = 5, signal?: AbortSignal) =>
+    api.get<RagSearchOut>(`/projects/${projectId}/rag/search?q=${encodeURIComponent(q)}&k=${k}`, { signal }),
 }
 
 export default api

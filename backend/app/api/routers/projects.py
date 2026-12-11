@@ -17,7 +17,9 @@ from app.schemas.project import ProjectCreate, ProjectOut
 from app.schemas.api_key import ApiKeyOut, ApiKeyCreatedOut
 from app.schemas.ingest import IncidentOut, IncidentContextOut
 from app.core.security import generate_api_key
+from app.core.config import settings
 from app.core.context_slicer import match_snapshot_path, read_file_from_snapshot, slice_code_context, normalize_raw_path
+from app.core.rag import get_rag_status, retrieve_relevant_docs
 
 router = APIRouter()
 
@@ -269,6 +271,17 @@ async def get_incident_context(
                 if incident.line is None or abs(f.line - incident.line) <= 10:
                     correlated_findings.append(f)
 
+    # Retrieve related project docs via RAG if indexed & GEMINI_API_KEY is set
+    related_docs = []
+    if settings.GEMINI_API_KEY:
+        try:
+            rag_st = await get_rag_status(project.id, db)
+            if rag_st.get("indexed_chunks", 0) > 0:
+                q_str = f"{incident.name}: {incident.message} in {target_match or ''}".strip()
+                related_docs = await retrieve_relevant_docs(project.id, q_str, db, top_k=3)
+        except Exception:
+            related_docs = []
+
     return IncidentContextOut(
         incident=incident,
         stack=incident.stack,
@@ -280,5 +293,6 @@ async def get_incident_context(
         imports=imports,
         code_slice=code_slice,
         correlated_findings=correlated_findings,
+        related_docs=related_docs,
     )
 

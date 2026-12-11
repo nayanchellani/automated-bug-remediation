@@ -17,6 +17,8 @@ import {
   type FindingOut,
   type OrchestratedScanOut,
   type IncidentContextOut,
+  type RagStatusOut,
+  type RagSearchHitOut,
 } from '../lib/api'
 import {
   Key,
@@ -43,6 +45,8 @@ import {
   CheckCircle2,
   XCircle,
   X,
+  BookOpen,
+  Search,
 } from 'lucide-react'
 
 // Tree node structure for collapsible directory view
@@ -249,6 +253,14 @@ export default function DashboardPage() {
   const [incidentContextError, setIncidentContextError] = useState<string | null>(null)
   const [showContextModal, setShowContextModal] = useState(false)
 
+  // RAG Docs state
+  const [ragStatus, setRagStatus] = useState<RagStatusOut | null>(null)
+  const [indexingDocs, setIndexingDocs] = useState(false)
+  const [ragError, setRagError] = useState<string | null>(null)
+  const [ragQuery, setRagQuery] = useState('')
+  const [ragResults, setRagResults] = useState<RagSearchHitOut[]>([])
+  const [searchingDocs, setSearchingDocs] = useState(false)
+
   // API Keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([])
   const [loadingKeys, setLoadingKeys] = useState(true)
@@ -398,6 +410,17 @@ export default function DashboardPage() {
     }
   }, [])
 
+  const loadRagStatus = useCallback(async (projectId: number, signal?: AbortSignal) => {
+    try {
+      const res = await projectApi.getRagStatus(projectId, signal)
+      if (signal?.aborted) return
+      setRagStatus(res.data)
+    } catch {
+      if (signal?.aborted) return
+      setRagStatus(null)
+    }
+  }, [])
+
   useEffect(() => {
     // eslint-disable-next-line -- initial fetch; setState happens after the await
     void loadProjects()
@@ -430,6 +453,10 @@ export default function DashboardPage() {
     setSelectedIncidentContext(null)
     setShowContextModal(false)
     setIncidentContextError(null)
+    setRagStatus(null)
+    setRagError(null)
+    setRagQuery('')
+    setRagResults([])
     // Loading flags are raised here too, so the fetch effect never sets state synchronously
     const loading = projectId !== null
     setLoadingKeys(loading)
@@ -452,9 +479,10 @@ export default function DashboardPage() {
     loadVulnAudit(projectId, controller.signal)
     loadScanAndFindings(projectId, controller.signal)
     loadOrchestration(projectId, controller.signal)
+    loadRagStatus(projectId, controller.signal)
 
     return () => controller.abort()
-  }, [projectId, loadApiKeys, loadIncidents, loadSnapshot, loadDependencies, loadVulnAudit, loadScanAndFindings, loadOrchestration])
+  }, [projectId, loadApiKeys, loadIncidents, loadSnapshot, loadDependencies, loadVulnAudit, loadScanAndFindings, loadOrchestration, loadRagStatus])
 
   // Poll incidents only while the Incidents tab is open and the browser tab is visible
   useEffect(() => {
@@ -501,6 +529,35 @@ export default function DashboardPage() {
       setIncidentContextError(err.response?.data?.detail || 'Failed to load incident context')
     } finally {
       setLoadingIncidentContext(false)
+    }
+  }
+
+  const handleIndexDocs = async () => {
+    if (!selectedProject) return
+    setIndexingDocs(true)
+    setRagError(null)
+    try {
+      await projectApi.indexDocs(selectedProject.id)
+      await loadRagStatus(selectedProject.id)
+    } catch (err: any) {
+      setRagError(err.response?.data?.detail || 'Failed to index docs')
+    } finally {
+      setIndexingDocs(false)
+    }
+  }
+
+  const handleSearchDocs = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedProject || !ragQuery.trim()) return
+    setSearchingDocs(true)
+    setRagError(null)
+    try {
+      const res = await projectApi.searchDocs(selectedProject.id, ragQuery.trim(), 5)
+      setRagResults(res.data.results)
+    } catch (err: any) {
+      setRagError(err.response?.data?.detail || 'Doc search failed')
+    } finally {
+      setSearchingDocs(false)
     }
   }
 
@@ -1004,11 +1061,71 @@ export default function DashboardPage() {
                 </p>
               </div>
               {snapshot && (
-                <div className="text-xs text-neutral-400 font-mono">
-                  Last pushed {new Date(snapshot.created_at).toLocaleString()} • {formatBytes(snapshot.total_bytes)}
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="text-xs text-neutral-400 font-mono">
+                    Last pushed {new Date(snapshot.created_at).toLocaleString()} • {formatBytes(snapshot.total_bytes)}
+                  </div>
+                  <button
+                    onClick={handleIndexDocs}
+                    disabled={indexingDocs}
+                    className="btn-outline text-xs px-3 py-1.5 flex items-center gap-1.5 hover:bg-neutral-900 cursor-pointer disabled:opacity-50"
+                  >
+                    <BookOpen className={`w-3.5 h-3.5 text-violet-400 ${indexingDocs ? 'animate-pulse' : ''}`} />
+                    {indexingDocs ? 'Indexing…' : 'Index Docs (RAG)'}
+                  </button>
+                  {ragStatus && (
+                    <span className="px-2.5 py-1 rounded-full bg-violet-950/40 border border-violet-800/60 text-violet-300 text-[11px] font-mono">
+                      {ragStatus.indexed_chunks} chunks indexed
+                    </span>
+                  )}
                 </div>
               )}
             </div>
+
+            {ragError && (
+              <div className="p-3 bg-red-950/40 border border-red-800 text-red-300 text-xs rounded">
+                {ragError}
+              </div>
+            )}
+
+            {/* Semantic Doc Search (RAG) */}
+            {snapshot && ragStatus && ragStatus.indexed_chunks > 0 && (
+              <div className="border border-[#262626] bg-[#0c0c0c] rounded-lg p-4 space-y-3">
+                <form onSubmit={handleSearchDocs} className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={ragQuery}
+                      onChange={(e) => setRagQuery(e.target.value)}
+                      placeholder="Semantic search across project docs & conventions (e.g. 'how to handle database sessions')..."
+                      className="w-full bg-black border border-[#333] rounded pl-9 pr-3 py-1.5 text-xs text-white placeholder:text-neutral-600 focus:outline-none focus:border-violet-500"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={searchingDocs || !ragQuery.trim()}
+                    className="btn-outline text-xs px-3 py-1.5 hover:bg-neutral-900 cursor-pointer disabled:opacity-50"
+                  >
+                    {searchingDocs ? 'Searching…' : 'Search Docs'}
+                  </button>
+                </form>
+
+                {ragResults.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    {ragResults.map((hit) => (
+                      <div key={hit.id} className="p-3 rounded bg-black/70 border border-[#222] space-y-1 text-xs">
+                        <div className="flex items-center justify-between font-mono text-[11px]">
+                          <span className="text-violet-300 font-semibold">{hit.source_file} (chunk #{hit.chunk_index})</span>
+                          <span className="text-neutral-400">score: {(hit.score * 100).toFixed(1)}%</span>
+                        </div>
+                        <p className="text-neutral-300 whitespace-pre-wrap leading-relaxed">{hit.content}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="border border-[#262626] bg-[#0c0c0c] rounded-lg p-5">
               {loadingSnapshot ? (
@@ -1770,6 +1887,26 @@ export default function DashboardPage() {
                       <pre className="p-3 rounded-lg bg-black/60 border border-[#222] font-mono text-[11px] text-neutral-400 overflow-x-auto leading-relaxed">
                         {selectedIncidentContext.imports.join('\n')}
                       </pre>
+                    </div>
+                  )}
+
+                  {/* Related Project Docs (RAG) */}
+                  {selectedIncidentContext.related_docs && selectedIncidentContext.related_docs.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[11px] uppercase tracking-wider text-violet-400 font-semibold">
+                        Related Project Docs ({selectedIncidentContext.related_docs.length})
+                      </div>
+                      <div className="space-y-2">
+                        {selectedIncidentContext.related_docs.map((doc) => (
+                          <div key={doc.id} className="p-3 rounded-lg bg-violet-950/20 border border-violet-800/50 space-y-1">
+                            <div className="flex items-center justify-between font-mono text-[11px]">
+                              <span className="text-violet-300 font-semibold">{doc.source_file}</span>
+                              <span className="text-neutral-400">similarity: {(doc.score * 100).toFixed(1)}%</span>
+                            </div>
+                            <p className="text-neutral-300 whitespace-pre-wrap leading-relaxed">{doc.content}</p>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
 

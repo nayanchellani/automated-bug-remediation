@@ -195,7 +195,20 @@
 
 ---
 
-## Features 8–10
+## Feature 8 — RAG (pgvector Embeddings for Doc & Convention Grounding)
+✅ Completed.
+
+**Implementation:**
+- `backend/app/models/doc_chunk.py` & migration `007_doc_chunks.py` — `doc_chunks` table with `pgvector` `Vector(768)` column (`CREATE EXTENSION IF NOT EXISTS vector`).
+- `backend/app/core/rag.py` — from-scratch RAG pipeline: `extract_doc_files()`, `split_text()`, `embed_texts()` (Gemini `text-embedding-004`), `index_snapshot_docs()`, `get_rag_status()`, and `retrieve_relevant_docs()` (cosine distance search).
+- `backend/app/api/routers/rag.py` & `backend/app/schemas/rag.py` — `POST /projects/{id}/rag/index`, `GET /projects/{id}/rag/status`, and `GET /projects/{id}/rag/search?q=...&k=5`.
+- `backend/app/api/routers/projects.py` & `backend/app/schemas/ingest.py` — `GET /projects/{id}/incidents/{incident_id}/context` automatically attaches `related_docs` when docs are indexed and `GEMINI_API_KEY` is configured.
+- `frontend/src/lib/api.ts` & `frontend/src/pages/DashboardPage.tsx` — **Index Docs (RAG)** button, chunk count badge, and **Semantic Doc Search** in the **Structure** tab, plus **Related Project Docs** in the **Incident Context** modal.
+- `backend/tests/test_rag.py` — tests for chunking, doc extraction, indexing, status, and cosine similarity ranking.
+
+---
+
+## Features 9–10
 ❌ Not started. Defined in `memory.md`.
 
 ---

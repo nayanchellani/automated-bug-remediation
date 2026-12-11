@@ -137,3 +137,56 @@ async def test_rag_ownership_check(test_db, other_user, project):
     async with make_client(other_user) as client:
         resp = await client.post(f"/projects/{project.id}/rag/index")
         assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_rag_search_ranks_by_cosine_similarity(test_db, db_session, user, project):
+    from app.models.doc_chunk import DocChunk
+
+    snap = Snapshot(
+        id=str(uuid.uuid4()),
+        project_id=project.id,
+        sha256="search123",
+        file_count=1,
+        total_bytes=100,
+        tree=[{"path": "README.md", "size": 100}],
+        archive_path="/tmp/nonexistent.zip",
+    )
+    db_session.add(snap)
+    await db_session.flush()
+
+    # Orthogonal vectors: vec_a = [1, 0, 0...], vec_b = [0, 1, 0...]
+    vec_a = [1.0] + [0.0] * (EMBEDDING_DIM - 1)
+    vec_b = [0.0, 1.0] + [0.0] * (EMBEDDING_DIM - 2)
+
+    db_session.add_all([
+        DocChunk(
+            project_id=project.id,
+            snapshot_id=snap.id,
+            source_file="README.md",
+            chunk_index=0,
+            content="Database convention: always use AsyncSession.",
+            embedding=vec_a,
+        ),
+        DocChunk(
+            project_id=project.id,
+            snapshot_id=snap.id,
+            source_file="package.json",
+            chunk_index=0,
+            content="Frontend dependencies list.",
+            embedding=vec_b,
+        ),
+    ])
+    await db_session.commit()
+
+    # Query vector matches vec_a
+    with patch("app.core.rag.embed_texts", new_callable=AsyncMock, return_value=[vec_a]):
+        async with make_client(user) as client:
+            resp = await client.get(f"/projects/{project.id}/rag/search?q=database+session&k=2")
+            assert resp.status_code == 200, resp.text
+            data = resp.json()
+            assert data["query"] == "database session"
+            assert len(data["results"]) == 2
+            assert data["results"][0]["source_file"] == "README.md"
+            assert data["results"][0]["score"] > data["results"][1]["score"]
+

@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import List, Optional
 from pydantic import BaseModel, Field, ConfigDict
 from app.schemas.scan import FindingOut
+from app.schemas.rag import RagSearchHitOut
 
 class Frame(BaseModel):
     file: str = Field(max_length=500)
@@ -44,3 +45,4 @@ class IncidentContextOut(BaseModel):
     imports: List[str] = []
     code_slice: Optional[str] = None
     correlated_findings: List[FindingOut] = []
+    related_docs: List[RagSearchHitOut] = []
