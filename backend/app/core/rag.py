@@ -196,3 +196,43 @@ async def get_rag_status(project_id: int, db: AsyncSession) -> dict:
         "indexed_files": files_count,
         "snapshot_id": snapshot_id,
     }
+
+
+async def retrieve_relevant_docs(
+    project_id: int,
+    query: str,
+    db: AsyncSession,
+    top_k: int = 5,
+) -> List[dict]:
+    """
+    Retriever: Embeds query and performs cosine similarity search over
+    indexed DocChunk rows for project_id using pgvector.
+    """
+    if not query or not query.strip():
+        return []
+
+    vectors = await embed_texts([query.strip()])
+    if not vectors:
+        return []
+    query_vec = vectors[0]
+
+    distance = DocChunk.embedding.cosine_distance(query_vec).label("distance")
+    stmt = (
+        select(DocChunk, distance)
+        .where(DocChunk.project_id == project_id)
+        .order_by(distance.asc())
+        .limit(top_k)
+    )
+    res = await db.execute(stmt)
+    rows = res.all()
+
+    return [
+        {
+            "id": chunk.id,
+            "source_file": chunk.source_file,
+            "chunk_index": chunk.chunk_index,
+            "content": chunk.content,
+            "score": round(1.0 - float(dist), 4),
+        }
+        for chunk, dist in rows
+    ]
