@@ -28,7 +28,7 @@ SKIP_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__", ".venv", "v
 MAX_DOC_FILE_BYTES = 200 * 1024  # 200 KB per doc file
 EMBEDDING_DIM = 768
 GEMINI_BATCH_EMBED_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:batchEmbedContents"
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents"
 )
 EMBED_BATCH_SIZE = 50
 
@@ -104,8 +104,9 @@ async def embed_texts(texts: List[str]) -> List[List[float]]:
             payload = {
                 "requests": [
                     {
-                        "model": "models/text-embedding-004",
+                        "model": "models/gemini-embedding-001",
                         "content": {"parts": [{"text": t}]},
+                        "outputDimensionality": EMBEDDING_DIM,
                     }
                     for t in batch
                 ]

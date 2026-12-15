@@ -49,6 +49,8 @@ async def index_project_docs(
         result = await index_snapshot_docs(project_id, snapshot, db)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Embedding service error: {exc}")
 
     return result
 
