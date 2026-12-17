@@ -9,10 +9,12 @@ from app.api.deps import get_db, get_current_user
 from app.models.user import User
 from app.models.project import Project
 from app.models.error_event import ErrorEvent
+from app.models.finding import Finding
+from app.models.scan import Scan
 from app.models.snapshot import Snapshot
 from app.models.fix_attempt import FixAttempt
 from app.schemas.repair import FixAttemptOut
-from app.core.repair import run_repair_loop
+from app.core.repair import run_repair_loop, run_finding_repair_loop
 
 router = APIRouter(prefix="/projects", tags=["repair"])
 
@@ -73,6 +75,60 @@ async def list_incident_repairs(
     res = await db.execute(
         select(FixAttempt)
         .where(FixAttempt.project_id == project_id, FixAttempt.incident_id == incident_id)
+        .order_by(FixAttempt.created_at.desc())
+        .limit(10)
+    )
+    return res.scalars().all()
+
+
+@router.post(
+    "/{project_id}/findings/{finding_id}/repair",
+    response_model=FixAttemptOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def trigger_finding_repair(
+    project_id: int,
+    finding_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    await _get_owned_project(project_id, current_user, db)
+
+    f_res = await db.execute(
+        select(Finding)
+        .join(Scan, Finding.scan_id == Scan.id)
+        .where(Finding.id == finding_id, Scan.project_id == project_id)
+    )
+    finding = f_res.scalar_one_or_none()
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found")
+
+    snap_res = await db.execute(
+        select(Snapshot)
+        .where(Snapshot.project_id == project_id)
+        .order_by(Snapshot.created_at.desc())
+        .limit(1)
+    )
+    snapshot = snap_res.scalar_one_or_none()
+
+    return await run_finding_repair_loop(project_id, finding, snapshot, db)
+
+
+@router.get(
+    "/{project_id}/findings/{finding_id}/repairs",
+    response_model=List[FixAttemptOut],
+)
+async def list_finding_repairs(
+    project_id: int,
+    finding_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    await _get_owned_project(project_id, current_user, db)
+
+    res = await db.execute(
+        select(FixAttempt)
+        .where(FixAttempt.project_id == project_id, FixAttempt.finding_id == finding_id)
         .order_by(FixAttempt.created_at.desc())
         .limit(10)
     )

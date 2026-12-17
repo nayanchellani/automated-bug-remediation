@@ -10,7 +10,8 @@ class FixAttempt(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
-    incident_id = Column(Integer, ForeignKey("error_events.id", ondelete="CASCADE"), nullable=False, index=True)
+    incident_id = Column(Integer, ForeignKey("error_events.id", ondelete="CASCADE"), nullable=True, index=True)
+    finding_id = Column(String(36), ForeignKey("findings.id", ondelete="CASCADE"), nullable=True, index=True)
     snapshot_id = Column(String(36), ForeignKey("snapshots.id", ondelete="SET NULL"), nullable=True)
     status = Column(String(20), nullable=False, default="pending")  # pending | generating | verified | failed
     attempts = Column(Integer, nullable=False, default=1)

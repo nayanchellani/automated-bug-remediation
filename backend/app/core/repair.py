@@ -26,6 +26,7 @@ from app.core.config import settings
 from app.core.context_slicer import match_snapshot_path, read_file_from_snapshot, slice_code_context
 from app.core.rag import get_rag_status, retrieve_relevant_docs
 from app.models.error_event import ErrorEvent
+from app.models.finding import Finding
 from app.models.fix_attempt import FixAttempt
 from app.models.snapshot import Snapshot
 
@@ -153,8 +154,10 @@ def verify_patched_code(file_path: str, patched_code: str) -> Tuple[bool, str]:
 
 
 def _build_repair_prompt(
-    incident: ErrorEvent,
-    matched_file: str,
+    error_title: str,
+    file_path: str,
+    line_num: Optional[int],
+    stack_or_snippet: str,
     original_code: str,
     sliced: Dict[str, Any],
     related_docs: List[dict],
@@ -175,53 +178,46 @@ def _build_repair_prompt(
 
     return (
         "You are an expert automated bug remediation engineer.\n"
-        "Analyze the runtime crash below and return ONLY valid JSON with two keys:\n"
+        "Analyze the bug below and return ONLY valid JSON with two keys:\n"
         '  "root_cause": concise 1-2 sentence explanation of why the bug happened,\n'
         '  "patched_code": the COMPLETE updated source code of the file with the minimal, safe fix applied.\n\n'
-        f"Runtime Error: {incident.name}: {incident.message}\n"
-        f"File: {matched_file} (Line {incident.line})\n"
+        f"Issue: {error_title}\n"
+        f"File: {file_path} (Line {line_num})\n"
         f"Enclosing Symbol: {sliced.get('enclosing_symbol') or 'unknown'}\n"
-        f"Stack Trace:\n{incident.stack[:2000]}\n\n"
+        f"Evidence / Stack:\n{stack_or_snippet[:2000]}\n\n"
         f"AST Code Slice:\n{sliced.get('code_slice') or ''}"
         f"{docs_section}"
         f"{retry_section}\n\n"
-        f"Full File Content ({matched_file}):\n```\n{original_code}\n```"
+        f"Full File Content ({file_path}):\n```\n{original_code}\n```"
     )
 
 
-async def run_repair_loop(
+async def _execute_repair_loop(
     project_id: int,
-    incident: ErrorEvent,
+    attempt_row: FixAttempt,
+    raw_file: Optional[str],
+    line_num: Optional[int],
+    error_title: str,
+    stack_or_snippet: str,
     snapshot: Optional[Snapshot],
     db: AsyncSession,
     max_attempts: int = 3,
 ) -> FixAttempt:
-    """
-    Execute the up-to-3-attempt repair & verification loop and persist FixAttempt.
-    """
-    attempt_row = FixAttempt(
-        project_id=project_id,
-        incident_id=incident.id,
-        snapshot_id=snapshot.id if snapshot else None,
-        status="generating",
-        attempts=1,
-        created_at=datetime.now(timezone.utc),
-    )
     db.add(attempt_row)
     await db.flush()
 
-    if not snapshot or not incident.file:
+    if not snapshot or not raw_file:
         attempt_row.status = "failed"
-        attempt_row.error = "No snapshot or file location available for this incident."
+        attempt_row.error = "No snapshot or file location available for this issue."
         attempt_row.finished_at = datetime.now(timezone.utc)
         await db.commit()
         await db.refresh(attempt_row)
         return attempt_row
 
-    matched_file = match_snapshot_path(incident.file, snapshot.tree or [])
+    matched_file = match_snapshot_path(raw_file, snapshot.tree or [])
     if not matched_file:
         attempt_row.status = "failed"
-        attempt_row.error = f"Could not match '{incident.file}' in the latest snapshot."
+        attempt_row.error = f"Could not match '{raw_file}' in the latest snapshot."
         attempt_row.finished_at = datetime.now(timezone.utc)
         await db.commit()
         await db.refresh(attempt_row)
@@ -236,14 +232,14 @@ async def run_repair_loop(
         await db.refresh(attempt_row)
         return attempt_row
 
-    sliced = slice_code_context(original_code, matched_file, incident.line)
+    sliced = slice_code_context(original_code, matched_file, line_num)
 
     related_docs: List[dict] = []
     if settings.GEMINI_API_KEY:
         try:
             rag_st = await get_rag_status(project_id, db)
             if rag_st.get("indexed_chunks", 0) > 0:
-                q_str = f"{incident.name}: {incident.message} in {matched_file}"
+                q_str = f"{error_title} in {matched_file}"
                 related_docs = await retrieve_relevant_docs(project_id, q_str, db, top_k=3)
         except Exception:
             related_docs = []
@@ -256,8 +252,10 @@ async def run_repair_loop(
     for attempt_num in range(1, max_attempts + 1):
         attempt_row.attempts = attempt_num
         prompt = _build_repair_prompt(
-            incident=incident,
-            matched_file=matched_file,
+            error_title=error_title,
+            file_path=matched_file,
+            line_num=line_num,
+            stack_or_snippet=stack_or_snippet,
             original_code=original_code,
             sliced=sliced,
             related_docs=related_docs,
@@ -311,3 +309,59 @@ async def run_repair_loop(
     await db.commit()
     await db.refresh(attempt_row)
     return attempt_row
+
+
+async def run_repair_loop(
+    project_id: int,
+    incident: ErrorEvent,
+    snapshot: Optional[Snapshot],
+    db: AsyncSession,
+    max_attempts: int = 3,
+) -> FixAttempt:
+    attempt_row = FixAttempt(
+        project_id=project_id,
+        incident_id=incident.id,
+        snapshot_id=snapshot.id if snapshot else None,
+        status="generating",
+        attempts=1,
+        created_at=datetime.now(timezone.utc),
+    )
+    return await _execute_repair_loop(
+        project_id=project_id,
+        attempt_row=attempt_row,
+        raw_file=incident.file,
+        line_num=incident.line,
+        error_title=f"{incident.name}: {incident.message}",
+        stack_or_snippet=incident.stack,
+        snapshot=snapshot,
+        db=db,
+        max_attempts=max_attempts,
+    )
+
+
+async def run_finding_repair_loop(
+    project_id: int,
+    finding: Finding,
+    snapshot: Optional[Snapshot],
+    db: AsyncSession,
+    max_attempts: int = 3,
+) -> FixAttempt:
+    attempt_row = FixAttempt(
+        project_id=project_id,
+        finding_id=finding.id,
+        snapshot_id=snapshot.id if snapshot else None,
+        status="generating",
+        attempts=1,
+        created_at=datetime.now(timezone.utc),
+    )
+    return await _execute_repair_loop(
+        project_id=project_id,
+        attempt_row=attempt_row,
+        raw_file=finding.file,
+        line_num=finding.line,
+        error_title=f"[{finding.rule}] {finding.message}",
+        stack_or_snippet=finding.snippet or finding.message,
+        snapshot=snapshot,
+        db=db,
+        max_attempts=max_attempts,
+    )

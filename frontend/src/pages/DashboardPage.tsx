@@ -269,6 +269,12 @@ export default function DashboardPage() {
   const [copiedDiff, setCopiedDiff] = useState(false)
   const [copiedCleanCode, setCopiedCleanCode] = useState(false)
 
+  // Static Finding AI Repair state (keyed by finding.id)
+  const [findingRepairs, setFindingRepairs] = useState<Record<string, FixAttemptOut>>({})
+  const [runningFindingRepairId, setRunningFindingRepairId] = useState<string | null>(null)
+  const [findingRepairErrors, setFindingRepairErrors] = useState<Record<string, string>>({})
+  const [copiedFindingCleanId, setCopiedFindingCleanId] = useState<string | null>(null)
+
   // API Keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([])
   const [loadingKeys, setLoadingKeys] = useState(true)
@@ -559,6 +565,27 @@ export default function DashboardPage() {
       setRepairError(err.response?.data?.detail || 'AI repair failed')
     } finally {
       setRunningRepair(false)
+    }
+  }
+
+  const handleTriggerFindingRepair = async (findingId: string) => {
+    if (!selectedProject) return
+    setRunningFindingRepairId(findingId)
+    setFindingRepairErrors((prev) => {
+      const next = { ...prev }
+      delete next[findingId]
+      return next
+    })
+    try {
+      const res = await projectApi.triggerFindingRepair(selectedProject.id, findingId)
+      setFindingRepairs((prev) => ({ ...prev, [findingId]: res.data }))
+    } catch (err: any) {
+      setFindingRepairErrors((prev) => ({
+        ...prev,
+        [findingId]: err.response?.data?.detail || 'AI repair failed',
+      }))
+    } finally {
+      setRunningFindingRepairId(null)
     }
   }
 
@@ -1538,6 +1565,104 @@ export default function DashboardPage() {
                               {f.snippet}
                             </pre>
                           )}
+
+                          <div className="pt-2 flex items-center justify-end">
+                            <button
+                              onClick={() => handleTriggerFindingRepair(f.id)}
+                              disabled={runningFindingRepairId === f.id || !snapshot}
+                              className="bg-emerald-500 text-black hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-[11px] font-semibold px-2.5 py-1 rounded flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${runningFindingRepairId === f.id ? 'animate-spin' : ''}`} />
+                              {runningFindingRepairId === f.id ? 'Generating & Verifying…' : 'Generate AI Fix'}
+                            </button>
+                          </div>
+
+                          {findingRepairErrors[f.id] && (
+                            <div className="p-2 bg-red-950/40 border border-red-800 text-red-300 text-xs rounded">
+                              {findingRepairErrors[f.id]}
+                            </div>
+                          )}
+
+                          {findingRepairs[f.id] && (() => {
+                            const rep = findingRepairs[f.id]
+                            const diffLines = (rep.diff || '').split('\n')
+                            const hunkMatch = (rep.diff || '').match(/@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
+                            const startLine = hunkMatch ? Number(hunkMatch[1]) : null
+                            const lineCount = hunkMatch ? Number(hunkMatch[2] || '1') : null
+                            const endLine = startLine && lineCount ? startLine + lineCount - 1 : startLine
+                            const cleanCode = diffLines
+                              .filter((l) => !l.startsWith('--- ') && !l.startsWith('+++ ') && !l.startsWith('@@') && !l.startsWith('-'))
+                              .map((l) => (l.startsWith('+') || l.startsWith(' ') ? l.slice(1) : l))
+                              .join('\n')
+                              .trimEnd()
+
+                            return (
+                              <div className="mt-2 border border-[#262626] bg-black/70 rounded-lg p-3 space-y-2.5 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                                        rep.status === 'verified'
+                                          ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800'
+                                          : 'bg-rose-950/60 text-rose-300 border border-rose-800'
+                                      }`}
+                                    >
+                                      {rep.status}
+                                    </span>
+                                    <span className="text-neutral-400 font-mono text-[11px]">
+                                      Attempts: {rep.attempts}/3
+                                    </span>
+                                    {startLine && (
+                                      <span className="px-2 py-0.5 rounded bg-sky-950/50 border border-sky-800/70 text-sky-300 font-mono text-[10px]">
+                                        Replace lines {startLine}{endLine && endLine !== startLine ? `–${endLine}` : ''} in {rep.patched_file}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {rep.diff && (
+                                    <button
+                                      onClick={() => {
+                                        copyText(cleanCode)
+                                        setCopiedFindingCleanId(f.id)
+                                        setTimeout(() => setCopiedFindingCleanId(null), 2000)
+                                      }}
+                                      className="bg-emerald-500/20 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-500/30 text-[11px] px-2.5 py-1 rounded flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      {copiedFindingCleanId === f.id ? (
+                                        <>
+                                          <Check className="w-3 h-3 text-emerald-400" />
+                                          Copied Code!
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3 h-3" />
+                                          Copy Clean Code
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+
+                                {rep.root_cause && (
+                                  <div className="text-neutral-200 leading-relaxed">
+                                    <span className="text-neutral-400 font-semibold">Root Cause: </span>
+                                    {rep.root_cause}
+                                  </div>
+                                )}
+
+                                {rep.diff && (
+                                  <pre className="p-2.5 rounded bg-[#070707] border border-[#222] font-mono text-[11px] text-emerald-200 overflow-x-auto leading-relaxed select-all">
+                                    {rep.diff}
+                                  </pre>
+                                )}
+
+                                {rep.verification_logs && (
+                                  <div className="text-[11px] font-mono text-neutral-400 bg-neutral-950 border border-[#222] rounded p-2">
+                                    {rep.verification_logs}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </div>
                       ))}
                   </div>

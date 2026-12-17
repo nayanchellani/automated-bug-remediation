@@ -94,7 +94,7 @@ app.get('/crash-reference-error', (req, res) => {
   const nonExistentService = { performAction: () => { } }
   nonExistentService.performAction()
   res.send('Success')
-})
+}
 
 // Route 3: Manual Exception Capture
 app.get('/manual-capture', async (req, res) => {

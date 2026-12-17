@@ -258,7 +258,8 @@ export interface RagSearchOut {
 export interface FixAttemptOut {
   id: string
   project_id: number
-  incident_id: number
+  incident_id: number | null
+  finding_id: string | null
   snapshot_id: string | null
   status: 'pending' | 'generating' | 'verified' | 'failed'
   attempts: number
@@ -331,6 +332,10 @@ export const projectApi = {
     api.post<FixAttemptOut>(`/projects/${projectId}/incidents/${incidentId}/repair`),
   listRepairs: (projectId: number, incidentId: number, signal?: AbortSignal) =>
     api.get<FixAttemptOut[]>(`/projects/${projectId}/incidents/${incidentId}/repairs`, { signal }),
+  triggerFindingRepair: (projectId: number, findingId: string) =>
+    api.post<FixAttemptOut>(`/projects/${projectId}/findings/${findingId}/repair`),
+  listFindingRepairs: (projectId: number, findingId: string, signal?: AbortSignal) =>
+    api.get<FixAttemptOut[]>(`/projects/${projectId}/findings/${findingId}/repairs`, { signal }),
 }
 
 export default api

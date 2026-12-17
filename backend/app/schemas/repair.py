@@ -8,7 +8,8 @@ from pydantic import BaseModel, ConfigDict
 class FixAttemptOut(BaseModel):
     id: str
     project_id: int
-    incident_id: int
+    incident_id: Optional[int] = None
+    finding_id: Optional[str] = None
     snapshot_id: Optional[str] = None
     status: str
     attempts: int
