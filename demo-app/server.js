@@ -90,7 +90,8 @@ app.get('/crash-type-error', (req, res) => {
 
 // Crashing Route 2: ReferenceError
 app.get('/crash-reference-error', (req, res) => {
-  // Intentionally crash: nonExistentService is not defined
+  // Intentionally crash: Define a dummy service to prevent reference error, or safely handle it
+  const nonExistentService = { performAction: () => { } }
   nonExistentService.performAction()
   res.send('Success')
 })

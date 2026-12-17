@@ -19,5 +19,6 @@ class Project(Base):
     vuln_audits = relationship("VulnAudit", back_populates="project", cascade="all, delete-orphan")
     orchestrated_scans = relationship("OrchestratedScan", back_populates="project", cascade="all, delete-orphan")
     doc_chunks = relationship("DocChunk", back_populates="project", cascade="all, delete-orphan")
+    fix_attempts = relationship("FixAttempt", back_populates="project", cascade="all, delete-orphan")
 
 

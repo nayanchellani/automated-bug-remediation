@@ -208,7 +208,19 @@
 
 ---
 
-## Features 9–10
+## Feature 9 — AI Repair Loop, Sandbox Verification & Diff Output
+✅ Completed.
+
+**Implementation:**
+- `backend/app/models/fix_attempt.py` & migration `008_fix_attempts.py` — `fix_attempts` table storing `status` (`verified`/`failed`), `attempts` (1–3), `root_cause`, `patched_file`, `diff`, and `verification_logs`.
+- `backend/app/core/repair.py` — combines Feature 7 (`slice_code_context`), Feature 8 (`retrieve_relevant_docs`), Gemini `gemini-2.5-flash` JSON repair generation, and isolated tempdir verification (`analyze.mjs` for JS/TS, `py_compile` for Python) with up to 3 retries and unified diff output (`difflib.unified_diff`).
+- `backend/app/api/routers/repair.py` & `backend/app/schemas/repair.py` — `POST /projects/{id}/incidents/{incident_id}/repair` and `GET /projects/{id}/incidents/{incident_id}/repairs`.
+- `frontend/src/lib/api.ts` & `frontend/src/pages/DashboardPage.tsx` — **Generate AI Fix** button, status badge, root cause summary, unified diff viewer, and verification logs inside the **Incident Context** modal.
+- `backend/tests/test_repair.py` — tests for retry-on-verification-failure, unified diff generation, repair history, and ownership checks.
+
+---
+
+## Feature 10
 ❌ Not started. Defined in `memory.md`.
 
 ---

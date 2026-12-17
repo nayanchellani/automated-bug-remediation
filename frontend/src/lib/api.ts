@@ -255,6 +255,22 @@ export interface RagSearchOut {
   results: RagSearchHitOut[]
 }
 
+export interface FixAttemptOut {
+  id: string
+  project_id: number
+  incident_id: number
+  snapshot_id: string | null
+  status: 'pending' | 'generating' | 'verified' | 'failed'
+  attempts: number
+  root_cause: string | null
+  patched_file: string | null
+  diff: string | null
+  verification_logs: string | null
+  error: string | null
+  created_at: string
+  finished_at: string | null
+}
+
 export interface IncidentContextOut {
   incident: Incident
   stack: string
@@ -311,6 +327,10 @@ export const projectApi = {
     api.get<RagStatusOut>(`/projects/${projectId}/rag/status`, { signal }),
   searchDocs: (projectId: number, q: string, k = 5, signal?: AbortSignal) =>
     api.get<RagSearchOut>(`/projects/${projectId}/rag/search?q=${encodeURIComponent(q)}&k=${k}`, { signal }),
+  triggerRepair: (projectId: number, incidentId: number) =>
+    api.post<FixAttemptOut>(`/projects/${projectId}/incidents/${incidentId}/repair`),
+  listRepairs: (projectId: number, incidentId: number, signal?: AbortSignal) =>
+    api.get<FixAttemptOut[]>(`/projects/${projectId}/incidents/${incidentId}/repairs`, { signal }),
 }
 
 export default api

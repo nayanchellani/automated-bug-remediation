@@ -19,6 +19,7 @@ import {
   type IncidentContextOut,
   type RagStatusOut,
   type RagSearchHitOut,
+  type FixAttemptOut,
 } from '../lib/api'
 import {
   Key,
@@ -260,6 +261,13 @@ export default function DashboardPage() {
   const [ragQuery, setRagQuery] = useState('')
   const [ragResults, setRagResults] = useState<RagSearchHitOut[]>([])
   const [searchingDocs, setSearchingDocs] = useState(false)
+
+  // AI Repair state
+  const [repairAttempt, setRepairAttempt] = useState<FixAttemptOut | null>(null)
+  const [runningRepair, setRunningRepair] = useState(false)
+  const [repairError, setRepairError] = useState<string | null>(null)
+  const [copiedDiff, setCopiedDiff] = useState(false)
+  const [copiedCleanCode, setCopiedCleanCode] = useState(false)
 
   // API Keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([])
@@ -522,13 +530,35 @@ export default function DashboardPage() {
     setLoadingIncidentContext(true)
     setIncidentContextError(null)
     setSelectedIncidentContext(null)
+    setRepairAttempt(null)
+    setRepairError(null)
     try {
-      const res = await projectApi.getIncidentContext(selectedProject.id, incidentId)
-      setSelectedIncidentContext(res.data)
+      const [ctxRes, repairsRes] = await Promise.all([
+        projectApi.getIncidentContext(selectedProject.id, incidentId),
+        projectApi.listRepairs(selectedProject.id, incidentId).catch(() => ({ data: [] as FixAttemptOut[] })),
+      ])
+      setSelectedIncidentContext(ctxRes.data)
+      if (repairsRes.data.length > 0) {
+        setRepairAttempt(repairsRes.data[0])
+      }
     } catch (err: any) {
       setIncidentContextError(err.response?.data?.detail || 'Failed to load incident context')
     } finally {
       setLoadingIncidentContext(false)
+    }
+  }
+
+  const handleTriggerRepair = async () => {
+    if (!selectedProject || !selectedIncidentContext) return
+    setRunningRepair(true)
+    setRepairError(null)
+    try {
+      const res = await projectApi.triggerRepair(selectedProject.id, selectedIncidentContext.incident.id)
+      setRepairAttempt(res.data)
+    } catch (err: any) {
+      setRepairError(err.response?.data?.detail || 'AI repair failed')
+    } finally {
+      setRunningRepair(false)
     }
   }
 
@@ -1918,6 +1948,154 @@ export default function DashboardPage() {
                     <pre className="p-3 rounded-lg bg-black/60 border border-[#222] font-mono text-[11px] text-neutral-400 overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-40">
                       {selectedIncidentContext.stack}
                     </pre>
+                  </div>
+
+                  {/* AI Repair Loop & Verified Diff */}
+                  <div className="pt-3 border-t border-[#222] space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-[11px] uppercase tracking-wider text-emerald-400 font-semibold">
+                          AI Automated Repair &amp; Verification
+                        </div>
+                        <p className="text-[11px] text-neutral-500 mt-0.5">
+                          Uses AST slice + RAG docs to generate a patch and verify syntax/AST (up to 3 attempts).
+                        </p>
+                      </div>
+                      <button
+                        onClick={handleTriggerRepair}
+                        disabled={runningRepair || !selectedIncidentContext.matched_file}
+                        className="bg-emerald-500 text-black hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold px-3 py-1.5 rounded flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${runningRepair ? 'animate-spin' : ''}`} />
+                        {runningRepair ? 'Generating & Verifying…' : 'Generate AI Fix'}
+                      </button>
+                    </div>
+
+                    {repairError && (
+                      <div className="p-2.5 bg-red-950/40 border border-red-800 text-red-300 rounded">
+                        {repairError}
+                      </div>
+                    )}
+
+                    {repairAttempt && (
+                      <div className="border border-[#262626] bg-black/70 rounded-lg p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                                repairAttempt.status === 'verified'
+                                  ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800'
+                                  : 'bg-rose-950/60 text-rose-300 border border-rose-800'
+                              }`}
+                            >
+                              {repairAttempt.status}
+                            </span>
+                            <span className="text-neutral-400 font-mono text-[11px]">
+                              Attempts: {repairAttempt.attempts}/3
+                            </span>
+                          </div>
+                          {repairAttempt.patched_file && (
+                            <span className="font-mono text-[11px] text-neutral-300">
+                              {repairAttempt.patched_file}
+                            </span>
+                          )}
+                        </div>
+
+                        {repairAttempt.root_cause && (
+                          <div className="text-neutral-200 leading-relaxed">
+                            <span className="text-neutral-400 font-semibold">Root Cause: </span>
+                            {repairAttempt.root_cause}
+                          </div>
+                        )}
+
+                        {repairAttempt.error && (
+                          <div className="text-rose-300 text-[11px] font-mono">
+                            {repairAttempt.error}
+                          </div>
+                        )}
+
+                        {repairAttempt.diff && (() => {
+                          const diffLines = repairAttempt.diff.split('\n')
+                          const hunkMatch = repairAttempt.diff.match(/@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
+                          const startLine = hunkMatch ? Number(hunkMatch[1]) : null
+                          const lineCount = hunkMatch ? Number(hunkMatch[2] || '1') : null
+                          const endLine = startLine && lineCount ? startLine + lineCount - 1 : startLine
+                          const cleanCode = diffLines
+                            .filter((l) => !l.startsWith('--- ') && !l.startsWith('+++ ') && !l.startsWith('@@') && !l.startsWith('-'))
+                            .map((l) => (l.startsWith('+') || l.startsWith(' ') ? l.slice(1) : l))
+                            .join('\n')
+                            .trimEnd()
+
+                          return (
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">
+                                    Proposed Diff
+                                  </span>
+                                  {startLine && (
+                                    <span className="px-2 py-0.5 rounded bg-sky-950/50 border border-sky-800/70 text-sky-300 font-mono text-[10px]">
+                                      Replace lines {startLine}{endLine && endLine !== startLine ? `–${endLine}` : ''} in {repairAttempt.patched_file}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    onClick={() => {
+                                      copyText(cleanCode)
+                                      setCopiedCleanCode(true)
+                                      setTimeout(() => setCopiedCleanCode(false), 2000)
+                                    }}
+                                    className="bg-emerald-500/20 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-500/30 text-[11px] px-2.5 py-1 rounded flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    {copiedCleanCode ? (
+                                      <>
+                                        <Check className="w-3 h-3 text-emerald-400" />
+                                        Copied Code!
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3 h-3" />
+                                        Copy Clean Code
+                                      </>
+                                    )}
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      copyText(repairAttempt.diff || '')
+                                      setCopiedDiff(true)
+                                      setTimeout(() => setCopiedDiff(false), 2000)
+                                    }}
+                                    className="btn-outline text-[11px] px-2.5 py-1 flex items-center gap-1.5 hover:bg-neutral-900 cursor-pointer"
+                                  >
+                                    {copiedDiff ? (
+                                      <>
+                                        <Check className="w-3 h-3 text-emerald-400" />
+                                        Copied!
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3 h-3" />
+                                        Copy Diff
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+                              <pre className="p-3 rounded bg-[#070707] border border-[#222] font-mono text-[11px] text-emerald-200 overflow-x-auto leading-relaxed select-all">
+                                {repairAttempt.diff}
+                              </pre>
+                            </div>
+                          )
+                        })()}
+
+                        {repairAttempt.verification_logs && (
+                          <div className="text-[11px] font-mono text-neutral-400 bg-neutral-950 border border-[#222] rounded p-2">
+                            {repairAttempt.verification_logs}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </>
               )}
