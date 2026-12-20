@@ -7,7 +7,7 @@ The local demo now captures browser and server errors, matches them to uploaded 
 | Check | Recorded result |
 | --- | --- |
 | Docker and PostgreSQL | All four Compose services started. Alembic applied migrations 001–012 on a fresh database. The local credential rotation preserved all 4 users, 7 projects and 11 repairs present before the change. |
-| Backend | 57 tests passed including the live Gemini demo under Python 3.12 against a disposable PostgreSQL database with pgvector. Three dependency deprecation warnings remain. |
+| Backend | 57 tests passed including FastAPI under Python 3.12 against disposable PostgreSQL with pgvector. Both native framework tests passed in separate live Gemini runs. Three dependency deprecation warnings appeared in the 57-test run. |
 | Demo and SDK | Both demo tests passed. Node and browser SDK test scripts passed against built output. |
 | Frontend | Production build, source lint, TypeScript checks and both [diff replacement tests](frontend/tests/replacement.test.mjs) passed. |
 | Live Chrome capture | The handler exception at `Counter.jsx:85` reached ingestion with HTTP 202. The same run captured the server exception at `server.js:67`. Earlier runs also captured an unhandled rejection and a React render failure. |
@@ -46,11 +46,22 @@ The [test fixture](backend/tests/conftest.py) uses the test settings or an expli
 - New fingerprints include the release and a version marker. Identical errors from different releases stay separate. Existing incidents may combine releases, so the dashboard requires manual matching for those rows.
 - The dashboard polls owner-scoped incidents while the incident tab is visible, supports pagination and reports paused updates. Switching projects clears the previous view and cancels initial data requests.
 
-### Python SDK and FastAPI demo
+### Python SDK, FastAPI, Flask and Django
 
-The [Python SDK](sdk-python/README.md) captures uncaught main-thread, worker-thread, asyncio and HTTP exceptions. It also supports manual reporting. It sends scrubbed frames innermost first, batches repeats, bounds queue size and flushes on exit. The CLI uploads source without Node. The wheel passed eight tests in an isolated Python 3.14 environment.
+The [Python SDK](sdk-python/README.md) captures uncaught main-thread, worker-thread, asyncio and HTTP exceptions. It also supports manual reporting. It sends scrubbed frames innermost first, batches repeats, bounds queue size and flushes on exit. The CLI uploads source without Node. Version 0.2.0 builds and installs as a wheel with no required runtime dependencies. All ten SDK tests passed in Docker with Flask and Django installed.
 
 The [live integration test](backend/tests/test_python_sdk.py) uploaded the [demo](demo-app-python/app.py) and captured all four failure types. Twenty requests produced one KeyError incident with count 20 at `app.py:27`. Release matching selected the Python snapshot. Gemini proposed `profile.get("email")` on the first attempt. Static checks passed. The patch was never applied or executed.
+
+The native [Flask](sdk-python/README.md#flask) and [Django](sdk-python/README.md#django) integrations subscribe to each framework's `got_request_exception` signal. They preserve framework error handling, send the request method and route template, and avoid reading request bodies or query parameters. Handled exceptions still need manual capture. Each integration is optional.
+
+The [WSGI test driver](sdk-python/tests/exercise_wsgi.py) ran each demo in a separate Docker process with real HTTP requests. It installed the receiver twice to check for duplicates. Each demo returned one expected 404 and three expected 500 responses. Only the three crashes were counted, grouped into one incident per demo. Tests checked the source line, release match, saved repair and diff history through the API.
+
+| Demo | Captured exception | Gemini suggestion | Verification |
+| --- | --- | --- | --- |
+| [Flask 3.1.3](demo-app-flask/app.py#L19) | `KeyError` at `app.py:19` | Return `user.get("email")` for a missing email | `static_passed` on rerun |
+| [Django 5.2.20](demo-app-django/app.py#L25) | `ZeroDivisionError` at `app.py:25` | Return zero when the scores list is empty | `static_passed` |
+
+Two earlier Flask repair runs failed. One reported a provider request failure without a specific cause. The successful Flask and Django runs each used one generation attempt. Both passed edit scope and Python syntax checks. Neither generated patch was applied or executed.
 
 ### Node and browser SDKs
 

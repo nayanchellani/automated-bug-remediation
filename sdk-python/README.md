@@ -50,6 +50,40 @@ The first event queues immediately. Repeats accumulate for one second. A daemon 
 
 The SDK removes common email and token patterns. Do not put sensitive values in exception messages. The CLI supports simple nested `.gitignore` rules, globs and negations. It does not implement every Git pattern. Inspect the source directory before uploading. Filename filters cannot find secrets embedded in source.
 
+## Flask
+
+Install the SDK in the Flask application's environment. In your application factory, after creating `app`, connect the [Flask receiver](src/triage/integrations/flask.py) to that application.
+
+```python
+import triage
+from triage.integrations.flask import install
+
+triage.init(project_root=".", release="build-123")
+install(app)
+```
+
+See the [Flask signal reference](https://flask.palletsprojects.com/en/stable/api/#flask.got_request_exception). The [Flask demo](../demo-app-flask/app.py) uses a profile route that raises a KeyError. Flask handles the HTTP response. Exceptions handled by an application error handler generally do not trigger Flask's unhandled exception signal. Use manual capture for those errors.
+
+## Django
+
+In an installed Django application's `apps.py`, register the [Django receiver](src/triage/integrations/django.py) in your existing `AppConfig.ready()` method.
+
+```python
+def ready(self):
+    import triage
+    from django.conf import settings
+    from triage.integrations.django import install
+
+    triage.init(project_root=settings.BASE_DIR, release="build-123")
+    install()
+```
+
+See the [Django signal reference](https://docs.djangoproject.com/en/5.2/ref/signals/#got-request-exception). The [standalone Django demo](../demo-app-django/app.py) registers the receiver after Django setup and deliberately divides by zero. The receiver reads the current exception synchronously during Django's signal. Exceptions handled inside views or middleware need manual capture.
+
+Both integrations use the framework's `got_request_exception` signal. Repeated installation is safe. The route field uses a matched route template when available. Request bodies, cookies and query parameters are never read by these receivers. Exception messages and stack traces can still contain sensitive values. Initialize once per worker after forking. If your process manager preloads the application, defer `triage.init()` to its post-fork worker hook.
+
 ## Tests
 
-After installing the wheel in an isolated environment, run `python -m unittest discover -s sdk-python/tests -v` from the repository root. The backend contract test reads a recorded payload. The opt-in backend demo test requires the sibling demo and SDK directories, a disposable test database and `TRIAGE_LIVE_DEMO=1`. It sends demo code to Gemini and may incur charges.
+After installing the wheel in an isolated environment, run `python -m unittest discover -s sdk-python/tests -v` from the repository root. The backend contract test reads a recorded payload. The optional native integration tests use Flask and Django from their demo requirements files. Neither framework is a runtime dependency of the SDK.
+
+The backend's [live tests](../backend/tests/test_python_sdk.py) need the SDK and all three demo directories beside the backend directory, Flask and Django installed in the test environment, a disposable PostgreSQL test database and `TRIAGE_LIVE_DEMO=1`. Each test uploads its demo snapshot and sends demo code to Gemini. Provider usage can incur charges. Tests drop mapped tables in the test database.
