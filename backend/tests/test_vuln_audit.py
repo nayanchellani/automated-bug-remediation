@@ -93,8 +93,8 @@ def make_client(current_user: User) -> AsyncClient:
 async def test_run_vuln_audit_success(test_db, user, project, snapshot_with_deps):
     """POST /projects/{id}/vuln-audits should create an audit and store vulns."""
     with patch("app.api.routers.vuln_audit.batch_query", new_callable=AsyncMock) as mock_batch:
-        from app.core.osv import OSVVuln
-        mock_batch.return_value = [
+        from app.core.osv import AuditResult, OSVVuln
+        mock_batch.return_value = AuditResult([
             OSVVuln(
                 osv_id="GHSA-test-1234-abcd",
                 package_name="express",
@@ -105,7 +105,7 @@ async def test_run_vuln_audit_success(test_db, user, project, snapshot_with_deps
                 summary="Test vulnerability in express",
                 details="Some details",
             )
-        ]
+        ])
 
         async with make_client(user) as client:
             resp = await client.post(f"/projects/{project.id}/vuln-audits")
@@ -147,7 +147,7 @@ async def test_ownership_check(test_db, other_user, project, snapshot_with_deps)
     async with make_client(other_user) as client:
         resp = await client.post(f"/projects/{project.id}/vuln-audits")
 
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 @pytest.mark.asyncio

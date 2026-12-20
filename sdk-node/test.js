@@ -34,3 +34,14 @@ const queryText = '/api/checkout?user=123&apiKey=secret12345&token=tok_987'
 assert.strictEqual(scrub(queryText), '/api/checkout?user=123&apiKey=[REDACTED]&token=[REDACTED]')
 
 console.log('All SDK stack parsing & PII scrubbing tests passed!')
+
+const { encodePayload } = require('./dist/payload.js')
+const large = encodePayload({
+  name: 'E'.repeat(300), message: 'a'.repeat(5000), stack: '\u0001'.repeat(30000),
+  frames: Array(60).fill({ file: 'f'.repeat(800), in_app: true }), count: 50000
+})
+assert(Buffer.byteLength(large) < 65536)
+assert.equal(JSON.parse(large).message.length, 2000)
+assert.equal(JSON.parse(large).count, 10000)
+const emoji = encodePayload({ name: 'E', message: 'x'.repeat(1999) + '🐈', stack: '', frames: [] })
+assert(JSON.parse(emoji).message.endsWith('\uFFFD'))

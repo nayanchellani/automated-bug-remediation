@@ -17,7 +17,7 @@ from app.models.user import User
 from app.models.project import Project
 from app.models.snapshot import Snapshot
 from app.models.dependency import Dependency
-from app.core.osv import OSVVuln
+from app.core.osv import AuditResult, OSVVuln
 from app.core.orchestrator import calculate_health_score
 
 
@@ -127,7 +127,7 @@ async def test_orchestration_sse_stream_and_history(test_db, user, project, snap
         }
     ]
 
-    with patch("app.core.orchestrator.batch_query", new_callable=AsyncMock, return_value=mock_vulns), \
+    with patch("app.core.orchestrator.batch_query", new_callable=AsyncMock, return_value=AuditResult(mock_vulns)), \
          patch("app.core.orchestrator.run_analysis", return_value=(1, mock_findings)):
         async with make_client(user) as client:
             resp = await client.post(f"/projects/{project.id}/orchestration/run")
@@ -156,4 +156,4 @@ async def test_orchestration_sse_stream_and_history(test_db, user, project, snap
 async def test_orchestration_ownership_check(test_db, other_user, project, snapshot_with_deps):
     async with make_client(other_user) as client:
         resp = await client.post(f"/projects/{project.id}/orchestration/run")
-        assert resp.status_code == 403
+        assert resp.status_code == 404

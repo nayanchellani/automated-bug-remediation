@@ -2,15 +2,15 @@ services:
   db:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: triage
-      POSTGRES_PASSWORD: triage
-      POSTGRES_DB: triage
+      POSTGRES_USER: "${POSTGRES_USER:?Set POSTGRES_USER in .env}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      POSTGRES_DB: "${POSTGRES_DB:?Set POSTGRES_DB in .env}"
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U triage -d triage"]
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 5s
       timeout: 5s
       retries: 5
@@ -18,11 +18,11 @@ services:
   db_test:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: triage
-      POSTGRES_PASSWORD: triage
-      POSTGRES_DB: triage_test
+      POSTGRES_USER: "${TEST_POSTGRES_USER:?Set TEST_POSTGRES_USER in .env}"
+      POSTGRES_PASSWORD: "${TEST_POSTGRES_PASSWORD:?Set TEST_POSTGRES_PASSWORD in .env}"
+      POSTGRES_DB: "${TEST_POSTGRES_DB:?Set TEST_POSTGRES_DB in .env}"
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     tmpfs:
       - /var/lib/postgresql/data
 
@@ -35,10 +35,10 @@ services:
     env_file:
       - ./backend/.env
     environment:
-      DATABASE_URL: postgresql+asyncpg://triage:triage@db:5432/triage
-      SECRET_KEY: change-this-to-a-long-random-secret-before-deploying
-      ACCESS_TOKEN_EXPIRE_MINUTES: "15"
-      REFRESH_TOKEN_EXPIRE_DAYS: "7"
+      POSTGRES_HOST: db
+      POSTGRES_USER: "${POSTGRES_USER:?Set POSTGRES_USER in .env}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      POSTGRES_DB: "${POSTGRES_DB:?Set POSTGRES_DB in .env}"
     volumes:
       - ./backend/app:/app/app
       - ./backend/storage:/app/storage

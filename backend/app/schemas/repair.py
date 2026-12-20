@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 
 class FixAttemptOut(BaseModel):
@@ -20,5 +20,12 @@ class FixAttemptOut(BaseModel):
     error: Optional[str] = None
     created_at: datetime
     finished_at: Optional[datetime] = None
+
+    @field_validator("error")
+    @classmethod
+    def redact_legacy_provider_errors(cls, value):
+        if value and (value.startswith("AI generation error:") or "key=" in value.lower()):
+            return "Provider request failed. Historical error details withheld."
+        return value
 
     model_config = ConfigDict(from_attributes=True)

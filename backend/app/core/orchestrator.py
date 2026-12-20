@@ -22,7 +22,7 @@ from app.models.vuln_audit import VulnAudit, Vulnerability
 from app.models.scan import Scan
 from app.models.finding import Finding
 from app.models.orchestrated_scan import OrchestratedScan
-from app.core.osv import batch_query, OSVVuln
+from app.core.osv import AuditResult, batch_query, OSVVuln
 from app.core.analyzer_runner import run_analysis, AnalyzerError
 
 logger = logging.getLogger(__name__)
@@ -118,13 +118,12 @@ async def run_orchestrated_scan_stream(
         "message": "Analyzing source code AST & syntax...",
     })
 
-    async def _do_osv() -> tuple[List[OSVVuln], str | None]:
+    async def _do_osv() -> AuditResult:
         try:
-            res = await batch_query(deps)
-            return res, None
+            return await batch_query(deps)
         except Exception as exc:
             logger.warning("OSV audit failed during orchestration: %s", exc)
-            return [], str(exc)
+            return AuditResult([], "failed", "OSV audit failed.")
 
     async def _do_static() -> tuple[int, List[Dict[str, Any]], str | None]:
         try:
@@ -132,21 +131,22 @@ async def run_orchestrated_scan_stream(
             return files_cnt, findings, None
         except AnalyzerError as exc:
             logger.warning("Static analysis failed during orchestration: %s", exc)
-            return 0, [], str(exc)
+            return 0, [], str(exc) or "Static analysis failed."
         except Exception as exc:
             logger.warning("Unexpected static analysis error: %s", exc)
-            return 0, [], str(exc)
+            return 0, [], str(exc) or "Static analysis failed."
 
-    (osv_vulns, osv_err), (files_analyzed, raw_findings, static_err) = await asyncio.gather(
+    audit_result, (files_analyzed, raw_findings, static_err) = await asyncio.gather(
         _do_osv(),
         _do_static(),
     )
 
+    osv_vulns, osv_err = audit_result.vulns, audit_result.error
     # Persist VulnAudit
     vuln_audit = VulnAudit(
         project_id=project_id,
         snapshot_id=snapshot.id,
-        status="failed" if osv_err else "completed",
+        status=audit_result.status,
         started_at=orch.started_at,
         finished_at=datetime.now(timezone.utc),
         vuln_count=len(osv_vulns),
@@ -155,7 +155,7 @@ async def run_orchestrated_scan_stream(
     db.add(vuln_audit)
     await db.flush()
 
-    if not osv_err and osv_vulns:
+    if osv_vulns:
         db.add_all([
             Vulnerability(
                 audit_id=vuln_audit.id,
@@ -226,7 +226,8 @@ async def run_orchestrated_scan_stream(
         "message": "Normalizing findings and computing health score...",
     })
 
-    health_score = calculate_health_score(osv_vulns, raw_findings)
+    complete = audit_result.status == "completed" and not static_err
+    health_score = calculate_health_score(osv_vulns, raw_findings) if complete else None
     total_findings = len(osv_vulns) + len(raw_findings)
 
     orch.vuln_audit_id = vuln_audit.id
@@ -236,11 +237,12 @@ async def run_orchestrated_scan_stream(
     orch.current_stage = "completed"
     orch.finished_at = datetime.now(timezone.utc)
 
-    if osv_err and static_err:
+    errors = [f"{stage}: {err}" for stage, err in (("OSV", osv_err), ("Static", static_err)) if err]
+    orch.error = " | ".join(errors) or None
+    if audit_result.status == "failed" and static_err:
         orch.status = "failed"
-        orch.error = f"OSV: {osv_err} | Static: {static_err}"
     else:
-        orch.status = "completed"
+        orch.status = "completed" if complete else "partial"
 
     # Prune older orchestrated scans
     old_res = await db.execute(
@@ -265,6 +267,7 @@ async def run_orchestrated_scan_stream(
     yield _sse_event("scan_complete", {
         "orchestration_id": orch.id,
         "status": orch.status,
+        "error": orch.error,
         "health_score": health_score,
         "total_findings": total_findings,
         "vuln_audit_id": vuln_audit.id,

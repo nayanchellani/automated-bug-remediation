@@ -1,5 +1,5 @@
 """
-Integration tests for Feature 9 — AI Repair Loop & Sandbox Verification.
+Integration tests for Feature 9 — AI Repair Loop & Static Verification.
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 
 from app.main import app
+from app.core.llm import Patch
+from app.core.config import settings
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.project import Project
@@ -61,7 +63,8 @@ def make_client(current_user: User) -> AsyncClient:
 
 
 @pytest.mark.asyncio
-async def test_repair_loop_verifies_on_retry(test_db, db_session, user, project):
+async def test_repair_loop_verifies_on_retry(test_db, db_session, user, project, monkeypatch):
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake")
     original_js = "\n".join([
         "const express = require('express')",
         "const app = express()",
@@ -113,17 +116,17 @@ async def test_repair_loop_verifies_on_retry(test_db, db_session, user, project)
         await db_session.commit()
         await db_session.refresh(inc)
 
-        with patch("app.core.repair.call_gemini_repair", new_callable=AsyncMock) as mock_ai:
+        with patch("app.core.repair.generate_patch", new_callable=AsyncMock) as mock_ai:
             mock_ai.side_effect = [
-                {"root_cause": "bad try", "patched_code": bad_patch},
-                {"root_cause": "Removed undefined nonExistentService call", "patched_code": good_patch},
+                Patch(root_cause="bad try", patched_code=bad_patch),
+                Patch(root_cause="Removed undefined call", patched_code=good_patch),
             ]
 
             async with make_client(user) as client:
-                resp = await client.post(f"/projects/{project.id}/incidents/{inc.id}/repair")
+                resp = await client.post(f"/projects/{project.id}/incidents/{inc.id}/repair?snapshot_id={snap.id}")
                 assert resp.status_code == 201, resp.text
                 data = resp.json()
-                assert data["status"] == "verified"
+                assert data["status"] == "static_passed"
                 assert data["attempts"] == 2
                 assert data["patched_file"] == "server.js"
                 assert "-  nonExistentService.performAction()" in data["diff"]
@@ -155,4 +158,34 @@ async def test_repair_ownership_check(test_db, db_session, other_user, project):
 
     async with make_client(other_user) as client:
         resp = await client.post(f"/projects/{project.id}/incidents/{inc.id}/repair")
-        assert resp.status_code == 403
+        assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_runtime_repair_preserves_other_route(monkeypatch):
+    from app.core import repair
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake")
+    original = "function size() {\n  const items = undefined\n  return items.length\n}\nfunction demo() { missing() }\n"
+    scoped = original.replace("undefined", "[]")
+    args = dict(original_code=original, file_path="server.js", line_num=3,
+                sliced={"start_line": 1, "end_line": 4, "enclosing_symbol": "size"}, error_title="TypeError",
+                stack_or_snippet="items.length", related_docs=[])
+    with patch("app.core.repair.generate_patch", side_effect=[
+        Patch(root_cause="unrelated edit", patched_code=scoped.replace("missing()", "return")),
+        Patch(root_cause="target only", patched_code=scoped.rstrip()),
+    ]):
+        result = await repair.repair_graph(Project(chat_model="gemini-3.5-flash-lite"), args, None, 2)
+    assert result["code"] == scoped
+    assert result["status"] == "static_passed" and result["attempts"] == 2
+
+
+def test_baseline_tracks_shifted_lines_and_rejects_new_findings():
+    from app.core.repair import verify_patched_code
+    source = "function foo() { missing() }\nfunction bar() { missing() }"
+    fixed = "function foo() {\n return 1\n}\nfunction bar() { missing() }"
+    def check(code):
+        return verify_patched_code("demo.js", code, "no-undef", original=source, target_line=1)[0]
+    assert check(fixed) == "static_passed"
+    assert check(source.replace("foo()", "foo(x)")) == "failed"
+    assert check(fixed.replace("return 1", "return missing()")) == "failed"
+    assert check(fixed.replace("return 1", "return 1; return 2")) == "failed"

@@ -2,16 +2,24 @@ from datetime import datetime
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, ConfigDict
 
-class SnapshotOut(BaseModel):
+class SnapshotSummary(BaseModel):
+    release: str | None = None
     id: str
     project_id: int
     created_at: datetime
     sha256: str
     file_count: int
     total_bytes: int
-    tree: List[Dict[str, Any]]
 
     model_config = ConfigDict(from_attributes=True)
+
+class SnapshotListItem(SnapshotSummary):
+    available: bool
+
+
+class SnapshotOut(SnapshotSummary):
+    tree: List[Dict[str, Any]]
+
 
 class DependencyOut(BaseModel):
     id: str

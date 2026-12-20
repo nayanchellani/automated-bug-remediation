@@ -1,38 +1,30 @@
-"""
-AI Repair Loop & Sandbox Verification Engine (Feature 9).
-
-Combines:
-- Feature 7 (AST Context Slicing) -> exact crashing function & imports
-- Feature 8 (RAG pgvector)        -> project docs & conventions
-- Gemini 2.5 Flash                -> root cause + patched file
-- Isolated Tempdir Verifier       -> syntax/AST/no-undef verification (max 3 retries)
-- Unified Diff                    -> clean patch for dashboard review
-"""
+"""LangGraph repair generation and static checks only."""
 from __future__ import annotations
 
 import asyncio
 import difflib
 import json
+import logging
 import os
 import subprocess
 import tempfile
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, TypedDict
 
-import httpx
+from langgraph.graph import START, END, StateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.context_slicer import match_snapshot_path, read_file_from_snapshot, slice_code_context
-from app.core.rag import get_rag_status, retrieve_relevant_docs
+from app.core.llm import CHAT_MODELS, ProviderError, credential, generate_patch, provider_for
+from app.core.rag import retrieve_relevant_docs
 from app.models.error_event import ErrorEvent
 from app.models.finding import Finding
 from app.models.fix_attempt import FixAttempt
+from app.models.project import Project
 from app.models.snapshot import Snapshot
 
-GEMINI_GENERATE_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-)
+logger = logging.getLogger(__name__)
 ANALYZER_DIR = settings.ANALYZER_DIR or os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "analyzer")
 )
@@ -40,117 +32,77 @@ ANALYZER_SCRIPT = os.path.join(ANALYZER_DIR, "analyze.mjs")
 JS_TS_EXTENSIONS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".json"}
 
 
-async def call_gemini_repair(prompt: str) -> Dict[str, str]:
-    """Call Gemini 2.5 Flash to generate a JSON fix: {root_cause, patched_code}."""
-    if not settings.GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY is not configured")
+def _analyze_source(tmp: str, file_path: str, code: str) -> list[dict]:
+    target = os.path.join(tmp, os.path.basename(file_path))
+    with open(target, "w", encoding="utf-8", newline="") as f:
+        f.write(code)
+    proc = subprocess.run([settings.NODE_BIN, ANALYZER_SCRIPT, tmp], capture_output=True,
+                          encoding="utf-8", timeout=20, cwd=ANALYZER_DIR, check=True)
+    out = json.loads(proc.stdout)
+    if (not isinstance(out, dict) or out.get("filesAnalyzed") != 1
+            or not isinstance(out.get("findings"), list) or out.get("truncated")):
+        raise ValueError("Incomplete analyzer output")
+    return out["findings"]
 
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "responseSchema": {
-                "type": "OBJECT",
-                "properties": {
-                    "root_cause": {"type": "STRING"},
-                    "patched_code": {"type": "STRING"},
-                },
-                "required": ["root_cause", "patched_code"],
-            },
-            "temperature": 0.2,
-        },
+
+def _new_findings(original, patched, before, after, rule, target_line):
+    # Carry over diagnostics only on unchanged lines, including when earlier edits shift them.
+    matcher = difflib.SequenceMatcher(None, original.splitlines(), patched.splitlines())
+    mapped = {a + offset + 1: b + offset + 1
+              for a, b, size in matcher.get_matching_blocks() for offset in range(size)}
+
+    def identity(item, line):
+        return line, item["column"], item["rule"], item["message"]
+
+    existing = {
+        identity(item, mapped[item["line"]])
+        for item in before
+        if item["line"] in mapped and not (item["line"] == target_line and item["rule"] == rule)
     }
-
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        last_exc: Exception | None = None
-        for attempt in range(3):
-            try:
-                resp = await client.post(
-                    f"{GEMINI_GENERATE_URL}?key={settings.GEMINI_API_KEY}",
-                    json=payload,
-                )
-                if resp.status_code in {429, 500, 502, 503, 504} and attempt < 2:
-                    await asyncio.sleep(2 ** attempt)  # 1s, 2s exponential backoff
-                    continue
-                resp.raise_for_status()
-                data = resp.json()
-                break
-            except httpx.RequestError as exc:
-                last_exc = exc
-                if attempt < 2:
-                    await asyncio.sleep(2 ** attempt)
-                    continue
-                raise
-        else:
-            if last_exc:
-                raise last_exc
-            raise RuntimeError("Gemini request failed after retries")
-
-    text = (
-        data.get("candidates", [{}])[0]
-        .get("content", {})
-        .get("parts", [{}])[0]
-        .get("text", "")
-    )
-    parsed = json.loads(text)
-    if "patched_code" not in parsed:
-        raise ValueError("Model response missing 'patched_code'")
-    return {
-        "root_cause": str(parsed.get("root_cause", "No root cause provided")),
-        "patched_code": str(parsed["patched_code"]),
-    }
+    return [item for item in after if item["type"] == "syntax"
+            or identity(item, item["line"]) not in existing]
 
 
-def verify_patched_code(file_path: str, patched_code: str) -> Tuple[bool, str]:
-    """
-    Verify patched code inside an isolated temporary directory without executing it.
-    - JS/TS/JSON: runs analyze.mjs and checks for syntax errors or no-undef.
-    - Python: runs python -m py_compile.
-    """
+def verify_patched_code(file_path: str, patched_code: str, rule: str | None = None, *,
+                        original: str = "", target_line: int | None = None) -> tuple[str, str]:
+    """Parse only. Never import, install or run uploaded code."""
     ext = os.path.splitext(file_path)[1].lower()
-    rel_name = os.path.basename(file_path) or "patched_file"
+    if ext == ".py":
+        try:
+            compile(patched_code, "<patch>", "exec")
+        except (SyntaxError, ValueError, OverflowError) as exc:
+            return "failed", f"Python syntax error at line {getattr(exc, 'lineno', '?')}."
+        return "static_passed", "Python syntax passed. Runtime behavior untested."
+    if ext not in JS_TS_EXTENSIONS:
+        return "unverified", "No static checker for this file type."
+    if not os.path.isfile(ANALYZER_SCRIPT) or not os.path.isdir(os.path.join(ANALYZER_DIR, "node_modules")):
+        return "unverified", "Static analyzer unavailable."
+    try:
+        with tempfile.TemporaryDirectory(prefix="triage-verify-") as tmp:
+            before = _analyze_source(tmp, file_path, original) if original else []
+            after = _analyze_source(tmp, file_path, patched_code)
+        blocking = _new_findings(original, patched_code, before, after, rule, target_line)
+        if blocking:
+            return "failed", "\n".join(f"Line {item['line']}: {item['rule']} {item['message']}" for item in blocking[:10])
+        return "static_passed", "Static checks passed. Runtime behavior untested."
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        return "unverified", "Static analyzer could not complete checks."
 
-    with tempfile.TemporaryDirectory(prefix="triage-verify-") as tmp:
-        target = os.path.join(tmp, rel_name)
-        with open(target, "w", encoding="utf-8") as f:
-            f.write(patched_code)
 
-        if ext in JS_TS_EXTENSIONS and os.path.exists(ANALYZER_SCRIPT) and os.path.isdir(os.path.join(ANALYZER_DIR, "node_modules")):
-            proc = subprocess.run(
-                [settings.NODE_BIN, ANALYZER_SCRIPT, tmp],
-                capture_output=True,
-                text=True,
-                timeout=20,
-                cwd=ANALYZER_DIR,
-            )
-            if proc.returncode != 0:
-                return False, f"Analyzer failed (exit {proc.returncode}): {proc.stderr.strip()}"
-            try:
-                out = json.loads(proc.stdout)
-                findings = out.get("findings", [])
-                blocking = [
-                    fd for fd in findings
-                    if fd.get("type") == "syntax" or fd.get("rule") == "no-undef"
-                ]
-                if blocking:
-                    msgs = [f"Line {fd.get('line')}: [{fd.get('rule')}] {fd.get('message')}" for fd in blocking]
-                    return False, "Verification failed:\n" + "\n".join(msgs)
-                return True, f"AST verification passed (0 syntax/no-undef errors, {len(findings)} minor warnings)."
-            except ValueError:
-                return False, "Analyzer returned invalid JSON"
+def _edit_range(sliced: dict, line: int | None) -> tuple[int, int]:
+    start, end = sliced.get("start_line"), sliced.get("end_line")
+    if sliced.get("enclosing_symbol") and start and end and line and start <= line <= end:
+        return start, end
+    return (line, line) if line else (0, 0)
 
-        if ext == ".py":
-            proc = subprocess.run(
-                ["python", "-m", "py_compile", target],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            if proc.returncode != 0:
-                return False, f"py_compile failed:\n{proc.stderr.strip()}"
-            return True, "Python syntax verification passed (py_compile OK)."
 
-    return True, "Basic verification passed."
+def _within_scope(original: str, patched: str, start: int, end: int) -> bool:
+    old, new = original.splitlines(), patched.splitlines()
+    if not 1 <= start <= end <= len(old):
+        return False
+    prefix, suffix = start - 1, len(old) - end
+    return (len(new) >= prefix + suffix and new[:prefix] == old[:prefix]
+            and (not suffix or new[-suffix:] == old[end:]))
 
 
 def _build_repair_prompt(
@@ -163,6 +115,7 @@ def _build_repair_prompt(
     related_docs: List[dict],
     previous_error: Optional[str] = None,
 ) -> str:
+    start, end = _edit_range(sliced, line_num)
     docs_section = ""
     if related_docs:
         docs_section = "\n\nProject Documentation / Conventions (from RAG):\n" + "\n".join(
@@ -181,6 +134,8 @@ def _build_repair_prompt(
         "Analyze the bug below and return ONLY valid JSON with two keys:\n"
         '  "root_cause": concise 1-2 sentence explanation of why the bug happened,\n'
         '  "patched_code": the COMPLETE updated source code of the file with the minimal, safe fix applied.\n\n'
+        f"Edit only original lines {start} through {end}. Preserve everything outside this range exactly. "
+        "Leave unrelated warnings and intentionally failing examples alone. Do not reformat the file.\n"
         f"Issue: {error_title}\n"
         f"File: {file_path} (Line {line_num})\n"
         f"Enclosing Symbol: {sliced.get('enclosing_symbol') or 'unknown'}\n"
@@ -190,6 +145,61 @@ def _build_repair_prompt(
         f"{retry_section}\n\n"
         f"Full File Content ({file_path}):\n```\n{original_code}\n```"
     )
+
+
+class RepairState(TypedDict, total=False):
+    attempts: int
+    status: str
+    root_cause: str
+    code: str
+    logs: str
+    error: str
+
+
+async def repair_graph(project: Project, prompt_args: dict, rule: str | None, limit: int) -> RepairState:
+    """Only validated output enters static checks. Never put credentials in graph state."""
+    line = prompt_args["line_num"]
+    start, end = _edit_range(prompt_args["sliced"], line)
+    original = prompt_args["original_code"]
+    if not 1 <= start <= end <= len(original.splitlines()):
+        return {"status": "failed", "attempts": 0, "error": "No valid source line for a scoped repair."}
+
+    async def generate(state: RepairState) -> RepairState:
+        attempts = state["attempts"] + 1
+        try:
+            model = project.chat_model
+            key = credential(project, provider_for(model, CHAT_MODELS))
+            prompt = _build_repair_prompt(**prompt_args, previous_error=state.get("logs"))
+            patch = await generate_patch(model, key, prompt)
+            return {"attempts": attempts, "root_cause": patch.root_cause, "code": patch.patched_code}
+        except ProviderError as exc:
+            return {"attempts": attempts, "status": "failed", "error": str(exc), "code": "", "root_cause": ""}
+
+    async def check(state: RepairState) -> RepairState:
+        # Model responses often omit final newlines. Restore them before checking scope.
+        normalized = original.replace("\r\n", "\n")
+        tail = normalized[len(normalized.rstrip("\n")):]
+        code = state["code"].replace("\r\n", "\n").rstrip("\n") + tail
+        if not code.strip() or normalized.strip() == code.strip():
+            return {"status": "failed", "logs": "No substantive change to the file."}
+        if not _within_scope(original, code, start, end):
+            return {"status": "failed", "logs": f"Revert edits outside original lines {start}-{end}."}
+        status, logs = await asyncio.to_thread(
+            verify_patched_code, prompt_args["file_path"], code, rule,
+            original=original, target_line=line,
+        )
+        return {"status": status, "logs": logs, "code": code}
+
+    def route(state: RepairState):
+        return "generate" if state["status"] == "failed" and state["attempts"] < limit else END
+
+    graph = StateGraph(RepairState)
+    graph.add_node("generate", generate)
+    graph.add_node("check", check)
+    graph.add_edge(START, "generate")
+    graph.add_conditional_edges("generate", lambda state: END if state.get("error") else "check")
+    graph.add_conditional_edges("check", route)
+    return await graph.compile().ainvoke({"attempts": 0})
 
 
 async def _execute_repair_loop(
@@ -202,110 +212,46 @@ async def _execute_repair_loop(
     snapshot: Optional[Snapshot],
     db: AsyncSession,
     max_attempts: int = 3,
+    rule: str | None = None,
 ) -> FixAttempt:
-    db.add(attempt_row)
-    await db.flush()
-
-    if not snapshot or not raw_file:
+    matched = match_snapshot_path(raw_file, snapshot.tree or []) if snapshot and raw_file else None
+    original = read_file_from_snapshot(snapshot.archive_path, matched) if matched else None
+    if original is None:
         attempt_row.status = "failed"
-        attempt_row.error = "No snapshot or file location available for this issue."
-        attempt_row.finished_at = datetime.now(timezone.utc)
-        await db.commit()
-        await db.refresh(attempt_row)
-        return attempt_row
-
-    matched_file = match_snapshot_path(raw_file, snapshot.tree or [])
-    if not matched_file:
-        attempt_row.status = "failed"
-        attempt_row.error = f"Could not match '{raw_file}' in the latest snapshot."
-        attempt_row.finished_at = datetime.now(timezone.utc)
-        await db.commit()
-        await db.refresh(attempt_row)
-        return attempt_row
-
-    original_code = read_file_from_snapshot(snapshot.archive_path, matched_file)
-    if original_code is None:
-        attempt_row.status = "failed"
-        attempt_row.error = f"Could not read '{matched_file}' from snapshot archive."
-        attempt_row.finished_at = datetime.now(timezone.utc)
-        await db.commit()
-        await db.refresh(attempt_row)
-        return attempt_row
-
-    sliced = slice_code_context(original_code, matched_file, line_num)
-
-    related_docs: List[dict] = []
-    if settings.GEMINI_API_KEY:
+        attempt_row.error = "Source file unavailable in the selected snapshot."
+    else:
+        project = await db.get(Project, project_id)
+        sliced = await asyncio.to_thread(slice_code_context, original, matched, line_num)
         try:
-            rag_st = await get_rag_status(project_id, db)
-            if rag_st.get("indexed_chunks", 0) > 0:
-                q_str = f"{error_title} in {matched_file}"
-                related_docs = await retrieve_relevant_docs(project_id, q_str, db, top_k=3)
-        except Exception:
-            related_docs = []
-
-    previous_error: Optional[str] = None
-    last_diff = ""
-    last_logs = ""
-    last_root_cause = ""
-
-    for attempt_num in range(1, max_attempts + 1):
-        attempt_row.attempts = attempt_num
-        prompt = _build_repair_prompt(
-            error_title=error_title,
-            file_path=matched_file,
-            line_num=line_num,
-            stack_or_snippet=stack_or_snippet,
-            original_code=original_code,
-            sliced=sliced,
-            related_docs=related_docs,
-            previous_error=previous_error,
-        )
-        try:
-            ai_res = await call_gemini_repair(prompt)
-            last_root_cause = ai_res["root_cause"]
-            patched_code = ai_res["patched_code"]
-        except Exception as exc:
-            attempt_row.status = "failed"
-            attempt_row.error = f"AI generation error: {exc}"
-            attempt_row.finished_at = datetime.now(timezone.utc)
-            await db.commit()
-            await db.refresh(attempt_row)
-            return attempt_row
-
-        norm_orig = original_code.replace("\r\n", "\n")
-        norm_patched = patched_code.replace("\r\n", "\n")
-        last_diff = "".join(
-            difflib.unified_diff(
-                norm_orig.splitlines(keepends=True),
-                norm_patched.splitlines(keepends=True),
-                fromfile=f"a/{matched_file}",
-                tofile=f"b/{matched_file}",
+            docs = await retrieve_relevant_docs(
+                project_id, f"{error_title} in {matched}", db, top_k=3, snapshot_id=snapshot.id
             )
-        )
-
-        passed, logs = await asyncio.to_thread(verify_patched_code, matched_file, patched_code)
-        last_logs = logs
-        if passed:
-            attempt_row.status = "verified"
-            attempt_row.root_cause = last_root_cause
-            attempt_row.patched_file = matched_file
-            attempt_row.diff = last_diff
-            attempt_row.verification_logs = last_logs
-            attempt_row.finished_at = datetime.now(timezone.utc)
-            await db.commit()
-            await db.refresh(attempt_row)
-            return attempt_row
-
-        previous_error = logs
-
-    attempt_row.status = "failed"
-    attempt_row.root_cause = last_root_cause
-    attempt_row.patched_file = matched_file
-    attempt_row.diff = last_diff
-    attempt_row.verification_logs = last_logs
-    attempt_row.error = f"Verification failed after {max_attempts} attempts"
+        except ProviderError:
+            docs = []
+            logger.warning("Optional repair context unavailable for project %s", project_id)
+        prompt_args = dict(error_title=error_title, file_path=matched, line_num=line_num,
+                           stack_or_snippet=stack_or_snippet, original_code=original,
+                           sliced=sliced, related_docs=docs)
+        result = await repair_graph(project, prompt_args, rule, max_attempts)
+        attempt_row.attempts = result["attempts"]
+        attempt_row.status = result["status"]
+        attempt_row.root_cause = result.get("root_cause")
+        attempt_row.patched_file = matched
+        attempt_row.verification_logs = result.get("logs")
+        if result["status"] == "failed":
+            attempt_row.error = result.get("error", "Static checks failed.")
+        if result["status"] != "failed":
+            lines = difflib.unified_diff(
+                original.replace("\r\n", "\n").splitlines(keepends=True),
+                result["code"].replace("\r\n", "\n").splitlines(keepends=True),
+                fromfile=f"a/{matched}", tofile=f"b/{matched}",
+            )
+            attempt_row.diff = "".join(
+                line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                for line in lines
+            )
     attempt_row.finished_at = datetime.now(timezone.utc)
+    db.add(attempt_row)
     await db.commit()
     await db.refresh(attempt_row)
     return attempt_row
@@ -358,6 +304,7 @@ async def run_finding_repair_loop(
         project_id=project_id,
         attempt_row=attempt_row,
         raw_file=finding.file,
+        rule=finding.rule,
         line_num=finding.line,
         error_title=f"[{finding.rule}] {finding.message}",
         stack_or_snippet=finding.snippet or finding.message,

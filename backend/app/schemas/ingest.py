@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Literal, List, Optional
 from pydantic import BaseModel, Field, ConfigDict
 from app.schemas.scan import FindingOut
 from app.schemas.rag import RagSearchHitOut
@@ -22,6 +22,7 @@ class ErrorIn(BaseModel):
     count: int = Field(1, ge=1, le=10000)
 
 class IncidentOut(BaseModel):
+    release: str | None = None
     id: int
     name: str
     message: str
@@ -37,6 +38,7 @@ class IncidentOut(BaseModel):
 class IncidentContextOut(BaseModel):
     incident: IncidentOut
     stack: str
+    snapshot_match: Literal["release", "manual", "unmatched", "ambiguous", "unavailable"]
     snapshot_id: Optional[str] = None
     matched_file: Optional[str] = None
     enclosing_symbol: Optional[str] = None

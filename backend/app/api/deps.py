@@ -43,9 +43,8 @@ async def get_current_user(
         raise credentials_exception
     return user
 
-async def get_project_from_api_key(
-    x_api_key: str | None = Header(None, alias="X-API-Key"),
-    db: AsyncSession = Depends(get_db)
+async def _project_for_key(
+    scope: str, x_api_key: str | None, db: AsyncSession
 ) -> Project:
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -68,6 +67,9 @@ async def get_project_from_api_key(
     if not api_key:
         raise unauthorized
 
+    if api_key.scope != scope:
+        raise HTTPException(status_code=403, detail=f"Requires a {scope} key")
+
     now = datetime.now(timezone.utc)
     if api_key.last_used_at is None or (now - api_key.last_used_at).total_seconds() > 60:
         api_key.last_used_at = now
@@ -77,3 +79,17 @@ async def get_project_from_api_key(
         raise unauthorized
 
     return api_key.project
+
+
+async def get_project_from_api_key(
+    x_api_key: str | None = Header(None, alias="X-API-Key"),
+    db: AsyncSession = Depends(get_db),
+) -> Project:
+    return await _project_for_key("telemetry", x_api_key, db)
+
+
+async def get_upload_project(
+    x_api_key: str | None = Header(None, alias="X-API-Key"),
+    db: AsyncSession = Depends(get_db),
+) -> Project:
+    return await _project_for_key("upload", x_api_key, db)

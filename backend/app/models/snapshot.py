@@ -11,6 +11,7 @@ class Snapshot(Base):
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    release = Column(String(100), nullable=True)
     sha256 = Column(String(64), nullable=False)
     file_count = Column(Integer, nullable=False)
     total_bytes = Column(Integer, nullable=False)

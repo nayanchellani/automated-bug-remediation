@@ -39,7 +39,7 @@ def normalize_raw_path(raw_file: Optional[str]) -> Optional[str]:
     cleaned = cleaned.replace("\\", "/")
     # Strip Windows drive letter (e.g. D:/...)
     cleaned = re.sub(r"^[A-Za-z]:/", "", cleaned)
-    cleaned = cleaned.lstrip("./")
+    cleaned = cleaned.removeprefix("./").lstrip("/")
     return cleaned or None
 
 
@@ -52,7 +52,7 @@ def match_snapshot_path(raw_file: Optional[str], tree: List[Dict[str, Any]]) -> 
     if not norm or not tree:
         return None
 
-    tree_paths = [entry["path"].replace("\\", "/").lstrip("./") for entry in tree if entry.get("path")]
+    tree_paths = [str(PurePosixPath(entry["path"])) for entry in tree if entry.get("path")]
     if not tree_paths:
         return None
 
@@ -67,15 +67,15 @@ def match_snapshot_path(raw_file: Optional[str], tree: List[Dict[str, Any]]) -> 
         if norm.endswith("/" + tp) or tp.endswith("/" + norm):
             suffix_matches.append(tp)
     if suffix_matches:
-        return max(suffix_matches, key=len)
+        exact_suffixes = [path for path in suffix_matches if norm.endswith("/" + path)]
+        if exact_suffixes:
+            return max(exact_suffixes, key=len)
+        return suffix_matches[0] if len(suffix_matches) == 1 else None
 
     # 3. Basename match
     base = norm.rsplit("/", 1)[-1]
-    for tp in tree_paths:
-        if tp.rsplit("/", 1)[-1] == base:
-            return tp
-
-    return None
+    candidates = [tp for tp in tree_paths if tp.rsplit("/", 1)[-1] == base]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def read_file_from_snapshot(archive_path: str, target_path: str) -> Optional[str]:
@@ -83,7 +83,7 @@ def read_file_from_snapshot(archive_path: str, target_path: str) -> Optional[str
     if not archive_path or not os.path.exists(archive_path):
         return None
 
-    norm_target = target_path.replace("\\", "/").lstrip("./")
+    norm_target = str(PurePosixPath(target_path))
     p = PurePosixPath(norm_target)
     if p.is_absolute() or ".." in p.parts:
         return None
@@ -93,7 +93,7 @@ def read_file_from_snapshot(archive_path: str, target_path: str) -> Optional[str
             for info in zf.infolist():
                 if info.is_dir():
                     continue
-                entry_norm = info.filename.replace("\\", "/").lstrip("./")
+                entry_norm = str(PurePosixPath(info.filename))
                 if entry_norm == norm_target:
                     if info.file_size > MAX_READ_BYTES:
                         return None

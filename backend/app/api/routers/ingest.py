@@ -1,6 +1,6 @@
 import hashlib
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from slowapi import Limiter
@@ -12,7 +12,6 @@ from app.models.project import Project
 from app.schemas.ingest import ErrorIn
 from app.core.fingerprint import compute_fingerprint
 
-MAX_PAYLOAD_SIZE = 65536  # 64 KB
 
 def api_key_rate_key(request: Request) -> str:
     key = request.headers.get("X-API-Key")
@@ -21,14 +20,6 @@ def api_key_rate_key(request: Request) -> str:
 limiter = Limiter(key_func=api_key_rate_key)
 router = APIRouter(prefix="/ingest", tags=["ingest"])
 
-async def verify_content_length(request: Request):
-    content_length = request.headers.get("content-length")
-    if content_length and int(content_length) > MAX_PAYLOAD_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="Payload too large (maximum 64KB)",
-        )
-
 @router.post("/error", status_code=status.HTTP_202_ACCEPTED)
 @limiter.limit("100/minute")
 async def ingest_error(
@@ -36,9 +27,11 @@ async def ingest_error(
     payload: ErrorIn,
     project: Project = Depends(get_project_from_api_key),
     db: AsyncSession = Depends(get_db),
-    _len_check: None = Depends(verify_content_length),
 ):
     fp, frame = compute_fingerprint(payload.name, payload.message, payload.frames)
+    release = (payload.release or "").strip() or None
+    # Version the fingerprint even for untagged events to isolate legacy groups.
+    fp = hashlib.sha256(f"v2:{fp}:{release or ''}".encode()).hexdigest()
     now = datetime.now(timezone.utc)
 
     file_val = getattr(frame, "file", None) if frame else None
@@ -57,7 +50,8 @@ async def ingest_error(
         route=payload.route,
         method=payload.method,
         environment=payload.environment,
-        release=payload.release,
+        release=release,
+        release_scoped=True,
         count=payload.count,
         first_seen=now,
         last_seen=now,

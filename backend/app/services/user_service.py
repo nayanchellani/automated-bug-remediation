@@ -1,4 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.future import select
 from app.models.user import User
 from app.models.project import Project
@@ -9,14 +10,15 @@ async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
     result = await db.execute(select(User).where(User.email == email))
     return result.scalar_one_or_none()
 
-async def create_user(db: AsyncSession, user_in: UserCreate) -> User:
+async def create_user(db: AsyncSession, user_in: UserCreate) -> User | None:
     try:
-        db_user = User(
-            email=user_in.email,
-            password_hash=get_password_hash(user_in.password)
-        )
-        db.add(db_user)
-        await db.flush()
+        statement = insert(User).values(
+            email=user_in.email, password_hash=get_password_hash(user_in.password)
+        ).on_conflict_do_nothing(index_elements=[User.email]).returning(User)
+        db_user = (await db.execute(statement)).scalar_one_or_none()
+        if db_user is None:
+            await db.rollback()
+            return None
 
         default_project = Project(
             name="Default Project",

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
 from app.db.session import Base
 
@@ -10,6 +10,11 @@ class Project(Base):
     name = Column(String, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    chat_model = Column(String(100), nullable=False, server_default="gemini-3.5-flash-lite")
+    embedding_model = Column(String(100), nullable=False, server_default="gemini-embedding-2")
+    gemini_key = Column(Text, nullable=True)
+    openai_key = Column(Text, nullable=True)
 
     user = relationship("User", back_populates="projects")
     api_keys = relationship("ApiKey", back_populates="project", cascade="all, delete-orphan")

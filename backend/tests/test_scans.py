@@ -32,7 +32,7 @@ async def _create_user_project_key(test_db, email: str):
         await session.refresh(project)
 
         raw_key, prefix, key_hash = generate_api_key()
-        session.add(ApiKey(project_id=project.id, prefix=prefix, key_hash=key_hash))
+        session.add(ApiKey(scope="upload", project_id=project.id, prefix=prefix, key_hash=key_hash))
         await session.commit()
         return user.id, project.id, raw_key
 

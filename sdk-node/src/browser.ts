@@ -10,6 +10,7 @@
  *
  * NOTE: an API key shipped to a browser is public. Treat it as a write-only ingest key.
  */
+import { encodePayload } from './payload'
 import { scrub } from './scrub'
 
 export { scrub }
@@ -225,7 +226,7 @@ async function sendPayload(payload: BrowserErrorPayload): Promise<boolean> {
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
-      body: JSON.stringify(payload),
+      body: encodePayload(payload),
       keepalive: true, // lets the request outlive page unload
       signal: controller ? controller.signal : undefined,
     })

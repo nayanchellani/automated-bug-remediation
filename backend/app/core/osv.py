@@ -1,27 +1,26 @@
-"""
-OSV.dev batch query client.
-
-Docs: https://google.github.io/osv.dev/post-v1-querybatch/
-"""
+"""Resolve OSV querybatch matches via /v1/vulns/{id}."""
 from __future__ import annotations
 
+import asyncio
 import logging
-from dataclasses import dataclass, field
-from typing import List
+import re
+from dataclasses import dataclass
 
 import httpx
+from cvss import CVSS2, CVSS3, CVSS4
+from cvss.exceptions import CVSSError
+from packaging.utils import canonicalize_name
+from packaging.version import Version as PythonVersion
+from semantic_version import Version as SemVer
 
 from app.models.dependency import Dependency
 
 logger = logging.getLogger(__name__)
-
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
-BATCH_SIZE = 100  # OSV limit per request
+BATCH_SIZE = 100
+MAX_PAGES = 20
+DETAIL_CONCURRENCY = 8
 
-
-# ---------------------------------------------------------------------------
-# Result dataclass
-# ---------------------------------------------------------------------------
 
 @dataclass
 class OSVVuln:
@@ -30,121 +29,202 @@ class OSVVuln:
     ecosystem: str
     installed_version: str | None
     fixed_version: str | None
-    severity: str          # CRITICAL | HIGH | MEDIUM | LOW
+    severity: str
     summary: str
     details: str | None
 
 
-# ---------------------------------------------------------------------------
-# Severity helpers
-# ---------------------------------------------------------------------------
-
-def _cvss_score_to_severity(score: float) -> str:
-    if score >= 9.0:
-        return "CRITICAL"
-    if score >= 7.0:
-        return "HIGH"
-    if score >= 4.0:
-        return "MEDIUM"
-    return "LOW"
+@dataclass
+class AuditResult:
+    vulns: list[OSVVuln]
+    status: str = "completed"
+    error: str | None = None
 
 
 def _extract_severity(vuln: dict) -> str:
-    """
-    OSV severity array: [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/..."}]
-    We parse the base score from the CVSS vector string (BM:score) OR fall back
-    to database_specific.severity strings.
-    """
-    for sev in vuln.get("severity", []):
-        score_str: str = sev.get("score", "")
-        # CVSS vectors end with /... we extract the numerical base score from
-        # the vector's BM segment if present, or use cvssV3 severity label.
-        # Simpler: OSV also exposes severity as a free-text in some entries.
-        # Best approach: parse the last segment's numeric override if available.
-        # OSV vectors look like "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
-        # We can't compute base score without a full CVSS library, so we map
-        # the common label from database_specific first.
-        pass
-
-    # Try database_specific severity label (GitHub/NVD advisory)
-    db_specific = vuln.get("database_specific", {})
-    label = db_specific.get("severity", "").upper()
-    if label in ("CRITICAL", "HIGH", "MODERATE", "MEDIUM", "LOW"):
-        return "MEDIUM" if label == "MODERATE" else label
-
-    # Try ecosystem_specific
-    eco_specific = vuln.get("ecosystem_specific", {})
-    label2 = eco_specific.get("severity", "").upper()
-    if label2 in ("CRITICAL", "HIGH", "MODERATE", "MEDIUM", "LOW"):
-        return "MEDIUM" if label2 == "MODERATE" else label2
-
-    # Count affected ranges as a rough proxy if nothing else
-    affected_count = len(vuln.get("affected", []))
-    return "MEDIUM" if affected_count > 0 else "LOW"
+    scores = []
+    for item in vuln.get("severity") or []:
+        parser = {"CVSS_V2": CVSS2, "CVSS_V3": CVSS3, "CVSS_V4": CVSS4}.get(item.get("type"))
+        if not parser:
+            continue
+        try:
+            vector = str(item.get("score", ""))
+            if parser is CVSS2:
+                vector = vector.removeprefix("CVSS:2.0/")
+            score = parser(vector).scores()[0]
+            if score >= 9 and parser is not CVSS2:
+                return "CRITICAL"
+            scores.append(score)
+        except (CVSSError, ValueError):
+            continue
+    if scores:
+        score = max(scores)
+        return "HIGH" if score >= 7 else "MEDIUM" if score >= 4 else "LOW"
+    for field in ("database_specific", "ecosystem_specific"):
+        label = str((vuln.get(field) or {}).get("severity", "")).upper()
+        if label in ("CRITICAL", "HIGH", "MODERATE", "MEDIUM", "LOW"):
+            return "MEDIUM" if label == "MODERATE" else label
+    return "UNKNOWN"
 
 
-def _extract_fixed_version(vuln: dict, installed_version: str | None) -> str | None:
-    """Walk affected[].ranges[].events to find a 'fixed' entry."""
-    for affected in vuln.get("affected", []):
-        for rng in affected.get("ranges", []):
-            for event in rng.get("events", []):
-                fixed = event.get("fixed")
-                if fixed:
-                    return fixed
+def _name(ecosystem: str, name: str) -> str:
+    return canonicalize_name(name) if ecosystem == "PyPI" else name
+
+
+def _version(ecosystem: str, value: str):
+    return PythonVersion(value) if ecosystem == "PyPI" else SemVer(value)
+
+
+def _range_fix(events: list, ecosystem: str, installed) -> str | None:
+    # The OSV schema recommends but does not require event ordering.
+    ordered = []
+    for event in events:
+        kind, value = next(iter(event.items()))
+        if kind == "introduced" and value == "0":
+            continue
+        ordered.append((_version(ecosystem, value), kind, value))
+    active = any(e.get("introduced") == "0" for e in events)
+    for boundary, kind, value in sorted(ordered):
+        if boundary > installed or (kind == "last_affected" and boundary == installed):
+            return value if active and kind == "fixed" else None
+        active = kind == "introduced"
     return None
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-
-async def batch_query(deps: List[Dependency]) -> List[OSVVuln]:
-    """
-    Query OSV.dev for all deps and return a flat list of OSVVuln results.
-    Deps without a version are still queried (OSV returns all affected ranges).
-    """
-    if not deps:
-        return []
-
-    results: List[OSVVuln] = []
-
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        for chunk_start in range(0, len(deps), BATCH_SIZE):
-            chunk = deps[chunk_start: chunk_start + BATCH_SIZE]
-            queries = []
-            for dep in chunk:
-                q: dict = {"package": {"name": dep.name, "ecosystem": dep.ecosystem}}
-                if dep.version:
-                    q["version"] = dep.version
-                queries.append(q)
-
+def _finding(dep: Dependency, osv_id: str, data: dict) -> OSVVuln:
+    installed = _version(dep.ecosystem, dep.version)
+    fixes = []
+    severity = _extract_severity(data)
+    for affected in data.get("affected") or []:
+        package = affected.get("package") or {}
+        if package.get("ecosystem") != dep.ecosystem:
+            continue
+        if _name(dep.ecosystem, package.get("name", "")) != _name(dep.ecosystem, dep.name):
+            continue
+        if severity == "UNKNOWN":
+            severity = _extract_severity(affected)
+        for span in affected.get("ranges") or []:
+            if span.get("type") not in ("SEMVER", "ECOSYSTEM"):
+                continue
             try:
-                resp = await client.post(OSV_BATCH_URL, json={"queries": queries})
-                resp.raise_for_status()
-                data = resp.json()
-            except httpx.HTTPError as exc:
-                logger.error("OSV batch query failed: %s", exc)
-                raise
+                fix = _range_fix(span.get("events", []), dep.ecosystem, installed)
+            except (ValueError, StopIteration):
+                continue
+            if fix and len(fix) <= 100:
+                fixes.append(fix)
+    fixed = min(fixes, key=lambda v: _version(dep.ecosystem, v), default=None)
+    details = data.get("details")
+    summary = data.get("summary") or details or "No summary available"
+    return OSVVuln(osv_id, dep.name, dep.ecosystem, dep.version, fixed,
+                   severity, summary[:500], details)
 
-            batch_results = data.get("results", [])
-            for idx, result in enumerate(batch_results):
-                dep = chunk[idx]
-                for vuln in result.get("vulns", []):
-                    osv_id = vuln.get("id", "UNKNOWN")
-                    summary = vuln.get("summary") or vuln.get("details", "No summary available")
-                    details = vuln.get("details")
-                    severity = _extract_severity(vuln)
-                    fixed_version = _extract_fixed_version(vuln, dep.version)
 
-                    results.append(OSVVuln(
-                        osv_id=osv_id,
-                        package_name=dep.name,
-                        ecosystem=dep.ecosystem,
-                        installed_version=dep.version,
-                        fixed_version=fixed_version,
-                        severity=severity,
-                        summary=summary[:500] if summary else "No summary",
-                        details=details,
-                    ))
+async def _query_pages(client, chunk, matches) -> tuple[int, int]:
+    pending = [(dep, {"package": {"name": dep.name, "ecosystem": dep.ecosystem},
+                      "version": dep.version}) for dep in chunk]
+    successful = failed = 0
+    for _ in range(MAX_PAGES):
+        if not pending:
+            break
+        try:
+            response = await client.post(OSV_BATCH_URL, json={"queries": [q for _, q in pending]})
+            response.raise_for_status()
+            results = response.json()["results"]
+            if not isinstance(results, list) or len(results) != len(pending):
+                raise ValueError("OSV response size mismatch")
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            logger.warning("OSV batch unavailable or malformed")
+            break
+        following = []
+        for (dep, query), result in zip(pending, results):
+            try:
+                if not isinstance(result, dict) or "error" in result:
+                    raise ValueError("Invalid OSV query result")
+                references = result.get("vulns", [])
+                if not isinstance(references, list):
+                    raise ValueError("Invalid OSV advisory list")
+                for ref in references:
+                    identifier = ref["id"]
+                    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", identifier):
+                        raise ValueError("Invalid OSV id")
+                    matches.setdefault(identifier, {})[dep] = None
+                token = result.get("next_page_token")
+                if token:
+                    if not isinstance(token, str) or token == query.get("page_token"):
+                        raise ValueError("Invalid OSV page token")
+                    following.append((dep, {**query, "page_token": token}))
+                else:
+                    successful += 1
+            except (ValueError, KeyError, TypeError):
+                failed += 1
+        pending = following
+    return successful, failed + len(pending)
 
-    return results
+
+async def _detail(client, identifier, deps) -> tuple[list[OSVVuln], bool]:
+    try:
+        response = await client.get(f"https://api.osv.dev/v1/vulns/{identifier}")
+        response.raise_for_status()
+        data = response.json()
+        if data["id"] != identifier:
+            raise ValueError("Missing advisory information")
+        if data.get("withdrawn"):
+            return [], True
+        if not isinstance(data.get("affected"), list) or not data["affected"]:
+            raise ValueError("Missing affected packages")
+        if any(not isinstance(data.get(field) or "", str) for field in ("summary", "details")):
+            raise ValueError("Invalid advisory text")
+        return [_finding(dep, identifier, data) for dep in deps], True
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        logger.warning("OSV details unavailable for %s", identifier)
+        return [_finding(dep, identifier, {"summary": "Advisory details unavailable"})
+                for dep in deps], False
+
+
+async def batch_query(deps: list[Dependency]) -> AuditResult:
+    unique = {}
+    skipped = 0
+    for dep in deps:
+        try:
+            if not dep.version or dep.ecosystem not in ("npm", "PyPI"):
+                raise ValueError("No supported pin")
+            _version(dep.ecosystem, dep.version)
+        except ValueError:
+            skipped += 1
+            continue
+        unique[dep.ecosystem, _name(dep.ecosystem, dep.name), dep.version] = dep
+
+    if not unique:
+        return AuditResult([], "partial", "No exact npm or PyPI versions available for audit.")
+
+    pinned = list(unique.values())
+    matches = {}
+    successful = failed = missing = 0
+    findings = []
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for start in range(0, len(pinned), BATCH_SIZE):
+            ok, errors = await _query_pages(client, pinned[start:start + BATCH_SIZE], matches)
+            successful += ok
+            failed += errors
+
+        # Bound both requests and allocated tasks. One GET per unique advisory.
+        ids = list(matches)
+        for start in range(0, len(ids), DETAIL_CONCURRENCY):
+            group = ids[start:start + DETAIL_CONCURRENCY]
+            for rows, complete in await asyncio.gather(*(_detail(client, i, matches[i]) for i in group)):
+                findings.extend(rows)
+                missing += int(not complete)
+
+    warnings = []
+    if skipped:
+        warnings.append(f"Skipped {skipped} dependencies without supported exact versions.")
+    if failed:
+        warnings.append(f"OSV queries incomplete for {failed} dependencies.")
+    if missing:
+        warnings.append(f"Details unavailable for {missing} advisories.")
+    if any(v.severity == "UNKNOWN" for v in findings):
+        warnings.append("One or more advisories have unknown severity.")
+    if warnings:
+        status = "failed" if failed and not successful and not findings else "partial"
+        return AuditResult(findings, status, " ".join(warnings))
+    return AuditResult(findings)

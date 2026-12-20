@@ -3,14 +3,12 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncEngine
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from app.db.session import Base
 from app.api.deps import get_db
 from app.main import app
+from app.core.config import postgres_url, settings
 
-POSTGRES_TEST_URL = os.getenv(
-    "TEST_DATABASE_URL",
-    "postgresql+asyncpg://triage:triage@localhost:5433/triage_test"
-)
 
 @pytest.fixture(scope="session")
 def anyio_backend():
@@ -18,36 +16,21 @@ def anyio_backend():
 
 async def _init_engine() -> AsyncEngine:
     """Connects to PostgreSQL test DB. Fails loudly if Postgres is unavailable."""
-    urls_to_try = [
-        POSTGRES_TEST_URL,
-        "postgresql+asyncpg://triage:triage@db_test:5432/triage_test",
-        "postgresql+asyncpg://triage:triage@localhost:5433/triage_test",
-        "postgresql+asyncpg://triage:triage@localhost:5432/triage_test",
-    ]
-    for url in urls_to_try:
-        try:
-            pg_engine = create_async_engine(url, echo=False)
-            async with pg_engine.connect() as conn:
-                await conn.execute(text("SELECT 1"))
-            return pg_engine
-        except Exception:
-            continue
+    url = make_url(os.getenv("TEST_DATABASE_URL") or postgres_url(test=True))
+    if (not url.database or not url.database.endswith("_test")
+            or url.database == make_url(settings.DATABASE_URL).database):
+        raise RuntimeError("Tests require a separate disposable *_test database")
+    return create_async_engine(url, echo=False)
 
-    raise RuntimeError(
-        "Postgres test database unavailable. Start Docker and run 'docker compose up -d db_test' "
-        "to run tests against Postgres."
-    )
 
 @pytest_asyncio.fixture(scope="function")
-async def test_db():
+async def test_db(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.api.routers.snapshots.STORAGE_DIR", str(tmp_path))
     engine = await _init_engine()
     async_session = async_sessionmaker(engine, expire_on_commit=False)
 
     async with engine.begin() as conn:
-        try:
-            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
-        except Exception:
-            pass
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
         await conn.run_sync(Base.metadata.create_all)
 
     async def override_get_db():

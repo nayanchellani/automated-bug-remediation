@@ -21,7 +21,19 @@ email-validator==2.3.0
 
 # Rate Limiting & Networking
 slowapi==0.1.10
+limits==5.8.0
 httpx==0.28.1
+
+# Graph, model adapters and encrypted credentials
+langgraph==1.3.5
+langchain-google-genai==4.6.0
+langchain-openai==1.8.11
+cryptography==51.0.1
+
+# Advisory scoring and ecosystem-specific version comparisons
+cvss==3.6
+packaging==26.3
+semantic-version==2.10.0
 
 # Testing
 pytest==9.1.1

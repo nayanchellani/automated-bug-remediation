@@ -18,12 +18,10 @@ router = APIRouter(prefix="/projects", tags=["orchestration"])
 
 
 async def _get_owned_project(project_id: int, user: User, db: AsyncSession) -> Project:
-    res = await db.execute(select(Project).where(Project.id == project_id))
+    res = await db.execute(select(Project).where(Project.id == project_id, Project.user_id == user.id))
     project = res.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if project.user_id != user.id:
-        raise HTTPException(status_code=403, detail="Forbidden")
     return project
 
 

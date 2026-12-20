@@ -8,6 +8,7 @@ class ApiKey(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    scope = Column(String(10), nullable=False, default="telemetry", server_default="telemetry")
     prefix = Column(String(16), nullable=False)
     key_hash = Column(String(64), nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)

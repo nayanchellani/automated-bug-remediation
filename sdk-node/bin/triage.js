@@ -58,15 +58,22 @@ function readEnvFile(filePath) {
 }
 
 async function run() {
+  const args = process.argv.slice(2)
+  if (args[0] === 'push') args.shift()
+  const release = args[1]?.trim()
+  if (args.length && (args.length !== 2 || args[0] !== '--release' || !release || [...release].length > 100)) {
+    console.error('Usage: triage push [--release <1-100 characters>]')
+    process.exit(1)
+  }
   const rootDir = process.cwd()
 
   // 1. Read API Key and URL from environment or .env
   const localEnv = readEnvFile(path.join(rootDir, '.env'))
-  const apiKey = process.env.TRIAGE_API_KEY || localEnv.TRIAGE_API_KEY
+  const apiKey = process.env.TRIAGE_UPLOAD_KEY || localEnv.TRIAGE_UPLOAD_KEY
   const triageUrl = (process.env.TRIAGE_URL || localEnv.TRIAGE_URL || 'http://localhost:8000').replace(/\/$/, '')
 
   if (!apiKey) {
-    console.error('\x1b[31mError:\x1b[0m TRIAGE_API_KEY is not defined in process.env or .env file.')
+    console.error('\x1b[31mError:\x1b[0m TRIAGE_UPLOAD_KEY is not defined in process.env or .env file.')
     console.error('Please configure your project API key before pushing.')
     process.exit(1)
   }
@@ -74,7 +81,8 @@ async function run() {
   console.log(`\x1b[36m->\x1b[0m Preparing project snapshot for ${path.basename(rootDir)}...`)
 
   // 2. Build ignore rules (.gitignore + hard excludes)
-  const ig = ignore().add(HARD_EXCLUDES)
+  const hard = ignore().add(HARD_EXCLUDES.map(rule => rule.replace('/**', '')))
+  const ig = ignore()
   const gitignorePath = path.join(rootDir, '.gitignore')
   if (fs.existsSync(gitignorePath)) {
     try {
@@ -94,7 +102,7 @@ async function run() {
       const relPath = path.relative(relativeTo, fullPath).replace(/\\/g, '/')
       const testPath = entry.isDirectory() ? `${relPath}/` : relPath
 
-      if (ig.ignores(testPath)) {
+      if (entry.isSymbolicLink() || hard.ignores(testPath) || ig.ignores(testPath)) {
         continue
       }
 
@@ -141,12 +149,14 @@ async function run() {
 
   // 5. Upload via multipart/form-data
   const formData = new FormData()
+  if (release) formData.append('release', release)
   const blob = new Blob([zipBuffer], { type: 'application/zip' })
   formData.append('file', blob, 'project.zip')
 
   try {
     const uploadRes = await fetch(`${triageUrl}/snapshots`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'X-API-Key': apiKey,
       },

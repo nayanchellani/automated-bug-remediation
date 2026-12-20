@@ -1,3 +1,5 @@
+import { replacement } from '../lib/replacement'
+import { AiPanel } from './AiPanel'
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useAuth } from '../context/useAuth'
 import {
@@ -5,10 +7,12 @@ import {
   authApi,
   setApiToken,
   type Project,
+  type ModelSelection,
   type ApiKeyItem,
   type ApiKeyCreatedResponse,
   type Incident,
   type Snapshot,
+  type SnapshotOption,
   type Dependency,
   type SnapshotFile,
   type VulnAuditOut,
@@ -22,6 +26,7 @@ import {
   type FixAttemptOut,
 } from '../lib/api'
 import {
+  Settings2,
   Key,
   Copy,
   Check,
@@ -206,11 +211,18 @@ function copyText(text: string) {
   document.body.removeChild(ta)
 }
 
+function RepairStatus({ status }: { status: FixAttemptOut['status'] }) {
+  const passed = status === 'static_passed'
+  const label = passed ? 'Static checks passed' : status === 'verified' ? 'unverified' : status
+  const color = passed ? 'text-emerald-300' : status === 'failed' ? 'text-rose-300' : 'text-amber-300'
+  return <span className={color}>{label} · No runtime verification</span>
+}
+
 export default function DashboardPage() {
   const { logout, accessToken, setAccessToken } = useAuth()
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedProject, setSelectedProject] = useState<Project | null>(null)
-  const [activeTab, setActiveTab] = useState<'incidents' | 'structure' | 'libraries' | 'security' | 'findings' | 'apikeys'>('incidents')
+  const [activeTab, setActiveTab] = useState<'incidents' | 'structure' | 'libraries' | 'security' | 'findings' | 'apikeys' | 'ai'>('incidents')
 
   // Incidents state
   const [incidents, setIncidents] = useState<Incident[]>([])
@@ -246,9 +258,11 @@ export default function DashboardPage() {
   const [latestOrchestration, setLatestOrchestration] = useState<OrchestratedScanOut | null>(null)
   const [runningOrchestration, setRunningOrchestration] = useState(false)
   const [orchestrationError, setOrchestrationError] = useState<string | null>(null)
-  const [orchStages, setOrchStages] = useState<Record<string, { status: 'pending' | 'running' | 'completed' | 'failed'; message?: string }>>({})
+  const [orchStages, setOrchStages] = useState<Record<string, { status: 'pending' | 'running' | 'completed' | 'partial' | 'failed'; message?: string }>>({})
 
   // Incident Context Modal state
+  const [snapshotOptions, setSnapshotOptions] = useState<SnapshotOption[] | null>(null)
+  const contextController = useRef<AbortController | null>(null)
   const [selectedIncidentContext, setSelectedIncidentContext] = useState<IncidentContextOut | null>(null)
   const [loadingIncidentContext, setLoadingIncidentContext] = useState(false)
   const [incidentContextError, setIncidentContextError] = useState<string | null>(null)
@@ -276,6 +290,7 @@ export default function DashboardPage() {
   const [copiedFindingCleanId, setCopiedFindingCleanId] = useState<string | null>(null)
 
   // API Keys state
+  const [keyScope, setKeyScope] = useState<ApiKeyItem["scope"]>("telemetry")
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([])
   const [loadingKeys, setLoadingKeys] = useState(true)
   const [creatingKey, setCreatingKey] = useState(false)
@@ -384,7 +399,6 @@ export default function DashboardPage() {
       }
     } finally {
       if (!signal?.aborted) {
-        setLoadingDependencies(false)
         setLoadingVulnAudit(false)
       }
     }
@@ -449,6 +463,7 @@ export default function DashboardPage() {
   if (prevProjectId !== projectId) {
     // Reset during render (not in an effect) so no frame shows the previous project's data
     setPrevProjectId(projectId)
+    setKeyScope("telemetry")
     setApiKeys([])
     setIncidents([])
     setHasMoreIncidents(false)
@@ -464,6 +479,13 @@ export default function DashboardPage() {
     setLatestOrchestration(null)
     setOrchestrationError(null)
     setOrchStages({})
+    setRunningOrchestration(false)
+    setRunningScan(false)
+    setRunningAudit(false)
+    setFindingRepairs({})
+    setFindingRepairErrors({})
+    setRunningFindingRepairId(null)
+    setCreatedKeyData(null)
     setSelectedIncidentContext(null)
     setShowContextModal(false)
     setIncidentContextError(null)
@@ -495,7 +517,10 @@ export default function DashboardPage() {
     loadOrchestration(projectId, controller.signal)
     loadRagStatus(projectId, controller.signal)
 
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      contextController.current?.abort()
+    }
   }, [projectId, loadApiKeys, loadIncidents, loadSnapshot, loadDependencies, loadVulnAudit, loadScanAndFindings, loadOrchestration, loadRagStatus])
 
   // Poll incidents only while the Incidents tab is open and the browser tab is visible
@@ -530,8 +555,25 @@ export default function DashboardPage() {
     loadIncidents(projectId, next, projectControllerRef.current?.signal)
   }
 
-  const handleInspectIncident = async (incidentId: number) => {
+  const saveModels = async (id: number, models: ModelSelection, reindex: boolean) => {
+    const signal = projectControllerRef.current?.signal
+    const { data } = await projectApi.updateAi(id, models)
+    if (reindex && !signal?.aborted) {
+      setRagResults([])
+      void loadRagStatus(id, signal)
+    }
+    return data
+  }
+
+  const handleInspectIncident = async (incidentId: number, snapshotId?: string) => {
     if (!selectedProject) return
+    contextController.current?.abort()
+    const controller = new AbortController()
+    contextController.current = controller
+    const { signal } = controller
+    setRunningRepair(false)
+    setCopiedCleanCode(false)
+    setCopiedDiff(false)
     setShowContextModal(true)
     setLoadingIncidentContext(true)
     setIncidentContextError(null)
@@ -539,37 +581,45 @@ export default function DashboardPage() {
     setRepairAttempt(null)
     setRepairError(null)
     try {
-      const [ctxRes, repairsRes] = await Promise.all([
-        projectApi.getIncidentContext(selectedProject.id, incidentId),
-        projectApi.listRepairs(selectedProject.id, incidentId).catch(() => ({ data: [] as FixAttemptOut[] })),
+      const [ctxRes, repairsRes, options] = await Promise.all([
+        projectApi.getIncidentContext(selectedProject.id, incidentId, snapshotId, signal),
+        projectApi.listRepairs(selectedProject.id, incidentId, signal).catch(() => ({ data: [] as FixAttemptOut[] })),
+        projectApi.listSnapshots(selectedProject.id, signal).catch(() => null),
       ])
+      if (signal.aborted) return
+      setSnapshotOptions(options?.data ?? null)
       setSelectedIncidentContext(ctxRes.data)
-      if (repairsRes.data.length > 0) {
-        setRepairAttempt(repairsRes.data[0])
-      }
+      const match = ctxRes.data.snapshot_id
+      setRepairAttempt(repairsRes.data.find(rep => match && rep.snapshot_id === match) ?? null)
     } catch (err: any) {
+      if (signal.aborted) return
       setIncidentContextError(err.response?.data?.detail || 'Failed to load incident context')
     } finally {
-      setLoadingIncidentContext(false)
+      if (!signal.aborted) setLoadingIncidentContext(false)
     }
   }
 
   const handleTriggerRepair = async () => {
-    if (!selectedProject || !selectedIncidentContext) return
+    const signal = contextController.current?.signal
+    if (!selectedProject || !selectedIncidentContext?.snapshot_id || !signal || signal.aborted) return
     setRunningRepair(true)
     setRepairError(null)
     try {
-      const res = await projectApi.triggerRepair(selectedProject.id, selectedIncidentContext.incident.id)
+      const res = await projectApi.triggerRepair(selectedProject.id, selectedIncidentContext.incident.id,
+        selectedIncidentContext.snapshot_id, signal)
+      if (signal.aborted) return
       setRepairAttempt(res.data)
     } catch (err: any) {
+      if (signal.aborted) return
       setRepairError(err.response?.data?.detail || 'AI repair failed')
     } finally {
-      setRunningRepair(false)
+      if (!signal.aborted) setRunningRepair(false)
     }
   }
 
   const handleTriggerFindingRepair = async (findingId: string) => {
     if (!selectedProject) return
+    const signal = projectControllerRef.current?.signal
     setRunningFindingRepairId(findingId)
     setFindingRepairErrors((prev) => {
       const next = { ...prev }
@@ -578,14 +628,16 @@ export default function DashboardPage() {
     })
     try {
       const res = await projectApi.triggerFindingRepair(selectedProject.id, findingId)
+      if (signal?.aborted) return
       setFindingRepairs((prev) => ({ ...prev, [findingId]: res.data }))
     } catch (err: any) {
+      if (signal?.aborted) return
       setFindingRepairErrors((prev) => ({
         ...prev,
         [findingId]: err.response?.data?.detail || 'AI repair failed',
       }))
     } finally {
-      setRunningFindingRepairId(null)
+      if (!signal?.aborted) setRunningFindingRepairId(null)
     }
   }
 
@@ -641,7 +693,7 @@ export default function DashboardPage() {
     try {
       setCreatingKey(true)
       setErrorMsg(null)
-      const res = await projectApi.createApiKey(selectedProject.id)
+      const res = await projectApi.createApiKey(selectedProject.id, keyScope)
       setCreatedKeyData(res.data)
       await loadApiKeys(selectedProject.id)
     } catch (err: any) {
@@ -669,36 +721,44 @@ export default function DashboardPage() {
 
   const handleRunAudit = async () => {
     if (!selectedProject) return
+    const signal = projectControllerRef.current?.signal
     try {
       setRunningAudit(true)
       setVulnAuditError(null)
       const res = await projectApi.runVulnAudit(selectedProject.id)
+      if (signal?.aborted) return
       setVulnAudit(res.data)
     } catch (err: any) {
+      if (signal?.aborted) return
       setVulnAuditError(err.response?.data?.detail || 'Audit failed')
     } finally {
-      setRunningAudit(false)
+      if (!signal?.aborted) setRunningAudit(false)
     }
   }
 
   const handleRunScan = async () => {
     if (!selectedProject) return
+    const signal = projectControllerRef.current?.signal
     try {
       setRunningScan(true)
       setScanError(null)
       const res = await projectApi.runScan(selectedProject.id)
+      if (signal?.aborted) return
       setLatestScan(res.data)
       const findingsRes = await projectApi.listFindings(selectedProject.id)
+      if (signal?.aborted) return
       setFindings(findingsRes.data)
     } catch (err: any) {
+      if (signal?.aborted) return
       setScanError(err.response?.data?.detail || 'Static analysis scan failed')
     } finally {
-      setRunningScan(false)
+      if (!signal?.aborted) setRunningScan(false)
     }
   }
 
   const handleRunFullScan = async () => {
     if (!selectedProject) return
+    const signal = projectControllerRef.current?.signal
     setRunningOrchestration(true)
     setOrchestrationError(null)
     setOrchStages({
@@ -747,6 +807,8 @@ export default function DashboardPage() {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+        // Let the server finish its scan when users switch projects.
+        if (signal?.aborted) continue
         buffer += decoder.decode(value, { stream: true })
 
         const parts = buffer.split('\n\n')
@@ -772,29 +834,33 @@ export default function DashboardPage() {
             setOrchStages((prev) => ({
               ...prev,
               [data.stage]: {
-                status: data.error ? 'failed' : 'completed',
+                status: data.status === 'partial' || (data.stage === 'validation' && data.health_score == null)
+                  ? 'partial'
+                  : data.error || data.status === 'failed' ? 'failed' : 'completed',
                 message: data.error || undefined,
               },
             }))
           } else if (eventType === 'scan_complete') {
+            setOrchestrationError(data.error || null)
             await Promise.all([
-              loadOrchestration(selectedProject.id),
-              loadVulnAudit(selectedProject.id),
-              loadScanAndFindings(selectedProject.id),
+              loadOrchestration(selectedProject.id, signal),
+              loadVulnAudit(selectedProject.id, signal),
+              loadScanAndFindings(selectedProject.id, signal),
             ])
           }
         }
       }
     } catch (err: any) {
+      if (signal?.aborted) return
       setOrchestrationError(err.message || 'Orchestrated scan failed')
     } finally {
-      setRunningOrchestration(false)
+      if (!signal?.aborted) setRunningOrchestration(false)
     }
   }
 
   const handleCopyKey = () => {
     if (!createdKeyData) return
-    const textToCopy = `TRIAGE_API_KEY=${createdKeyData.raw_key}`
+    const textToCopy = `${createdKeyData.scope === 'upload' ? 'TRIAGE_UPLOAD_KEY' : 'TRIAGE_API_KEY'}=${createdKeyData.raw_key}`
     copyText(textToCopy)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
@@ -887,14 +953,14 @@ export default function DashboardPage() {
                   </div>
                   <div className="text-[11px] text-neutral-400 mt-0.5">
                     {latestOrchestration
-                      ? `Last full scan: ${new Date(latestOrchestration.started_at).toLocaleString()} · ${latestOrchestration.total_findings} total findings`
+                      ? `Last full scan (${latestOrchestration.status}): ${new Date(latestOrchestration.started_at).toLocaleString()} · ${latestOrchestration.total_findings} total findings`
                       : 'Run a full orchestrated scan across dependencies (OSV.dev) and source code (AST).'}
                   </div>
                 </div>
               </div>
 
               <div className="flex items-center gap-3">
-                {latestOrchestration?.health_score !== null && latestOrchestration?.health_score !== undefined && (
+                {latestOrchestration?.status === 'completed' && latestOrchestration.health_score !== null && latestOrchestration?.health_score !== undefined && (
                   <div
                     className={`px-3 py-1 rounded-full text-xs font-semibold border ${
                       latestOrchestration.health_score >= 80
@@ -929,6 +995,9 @@ export default function DashboardPage() {
               </div>
             </div>
 
+            {!runningOrchestration && !orchestrationError && latestOrchestration?.error && (
+              <p role="alert" className="text-xs text-amber-300">{latestOrchestration.error}</p>
+            )}
             {orchestrationError && (
               <div className="p-2.5 bg-red-950/40 border border-red-800 text-red-300 text-xs rounded">
                 {orchestrationError}
@@ -951,6 +1020,8 @@ export default function DashboardPage() {
                     >
                       {st === 'completed' ? (
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : st === 'partial' ? (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                       ) : st === 'failed' ? (
                         <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                       ) : st === 'running' ? (
@@ -959,7 +1030,7 @@ export default function DashboardPage() {
                         <div className="w-3.5 h-3.5 rounded-full border border-neutral-600 shrink-0" />
                       )}
                       <span className={st === 'running' ? 'text-white font-medium' : 'text-neutral-400'}>
-                        {label}
+                        {label}{st === 'partial' && (key === 'validation' ? ' unavailable' : ' incomplete')}
                       </span>
                     </div>
                   )
@@ -974,10 +1045,15 @@ export default function DashboardPage() {
           <TabButton active={activeTab === 'incidents'} onClick={() => setActiveTab('incidents')} icon={<Activity className="w-4 h-4" />} label="Runtime Incidents" badge={incidents.length > 0 ? `${incidents.length}${hasMoreIncidents ? '+' : ''}` : undefined} />
           <TabButton active={activeTab === 'structure'} onClick={() => setActiveTab('structure')} icon={<Layers className="w-4 h-4" />} label="Structure" badge={snapshot ? `${snapshot.file_count} files` : undefined} />
           <TabButton active={activeTab === 'libraries'} onClick={() => setActiveTab('libraries')} icon={<Package className="w-4 h-4" />} label="Libraries" badge={dependencies.length > 0 ? String(dependencies.length) : undefined} />
-          <TabButton active={activeTab === 'security'} onClick={() => setActiveTab('security')} icon={<ShieldAlert className="w-4 h-4" />} label="Security" badge={vulnAudit ? String(vulnAudit.vuln_count) : undefined} />
+          <TabButton active={activeTab === 'security'} onClick={() => setActiveTab('security')} icon={<ShieldAlert className="w-4 h-4" />} label="Security" badge={!vulnAudit ? undefined : vulnAudit.status === 'completed' ? String(vulnAudit.vuln_count) : vulnAudit.status} />
           <TabButton active={activeTab === 'findings'} onClick={() => setActiveTab('findings')} icon={<Code2 className="w-4 h-4" />} label="Code Analysis" badge={latestScan ? String(latestScan.finding_count) : undefined} />
+          <TabButton active={activeTab === 'ai'} onClick={() => setActiveTab('ai')} icon={<Settings2 className="w-4 h-4" />} label="AI settings" />
           <TabButton active={activeTab === 'apikeys'} onClick={() => setActiveTab('apikeys')} icon={<Key className="w-4 h-4" />} label="API Keys & Telemetry" />
         </div>
+
+        {activeTab === 'ai' && selectedProject && (
+          <AiPanel key={selectedProject.id} project={selectedProject} saveModels={saveModels} />
+        )}
 
         {/* Incidents Tab */}
         {activeTab === 'incidents' && (
@@ -1391,7 +1467,7 @@ export default function DashboardPage() {
                         {vulnAudit.vulns
                           .slice()
                           .sort((a, b) => {
-                            const order = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 }
+                            const order = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, UNKNOWN: 4 }
                             return (order[a.severity] ?? 4) - (order[b.severity] ?? 4)
                           })
                           .map((v: VulnerabilityOut) => (
@@ -1409,6 +1485,7 @@ export default function DashboardPage() {
                                   v.severity === 'CRITICAL' ? 'bg-red-950/60 text-red-300 border border-red-800'
                                   : v.severity === 'HIGH' ? 'bg-orange-950/60 text-orange-300 border border-orange-800'
                                   : v.severity === 'MEDIUM' ? 'bg-yellow-950/60 text-yellow-300 border border-yellow-800'
+                                  : v.severity === 'UNKNOWN' ? 'bg-neutral-900 text-neutral-300 border border-neutral-700'
                                   : 'bg-blue-950/60 text-blue-300 border border-blue-800'
                                 }`}>
                                   {v.severity}
@@ -1430,6 +1507,8 @@ export default function DashboardPage() {
                       </tbody>
                     </table>
                   </div>
+                ) : vulnAudit.status !== 'completed' || vulnAudit.error ? (
+                  <p className="text-sm text-amber-300">Audit incomplete. Some dependencies may be unchecked.</p>
                 ) : (
                   <div className="text-xs text-green-400 py-6 text-center border border-dashed border-green-900/50 rounded-lg bg-green-950/10">
                     ✓ No known vulnerabilities found in this snapshot's dependencies.
@@ -1573,7 +1652,7 @@ export default function DashboardPage() {
                               className="bg-emerald-500 text-black hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-[11px] font-semibold px-2.5 py-1 rounded flex items-center gap-1.5 cursor-pointer"
                             >
                               <RefreshCw className={`w-3 h-3 ${runningFindingRepairId === f.id ? 'animate-spin' : ''}`} />
-                              {runningFindingRepairId === f.id ? 'Generating & Verifying…' : 'Generate AI Fix'}
+                              {runningFindingRepairId === f.id ? 'Generating & Checking…' : 'Generate AI Fix'}
                             </button>
                           </div>
 
@@ -1585,30 +1664,13 @@ export default function DashboardPage() {
 
                           {findingRepairs[f.id] && (() => {
                             const rep = findingRepairs[f.id]
-                            const diffLines = (rep.diff || '').split('\n')
-                            const hunkMatch = (rep.diff || '').match(/@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
-                            const startLine = hunkMatch ? Number(hunkMatch[1]) : null
-                            const lineCount = hunkMatch ? Number(hunkMatch[2] || '1') : null
-                            const endLine = startLine && lineCount ? startLine + lineCount - 1 : startLine
-                            const cleanCode = diffLines
-                              .filter((l) => !l.startsWith('--- ') && !l.startsWith('+++ ') && !l.startsWith('@@') && !l.startsWith('-'))
-                              .map((l) => (l.startsWith('+') || l.startsWith(' ') ? l.slice(1) : l))
-                              .join('\n')
-                              .trimEnd()
+                            const { startLine, endLine, cleanCode } = replacement(rep.diff || '') ?? {}
 
                             return (
                               <div className="mt-2 border border-[#262626] bg-black/70 rounded-lg p-3 space-y-2.5 text-xs">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex items-center gap-2">
-                                    <span
-                                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
-                                        rep.status === 'verified'
-                                          ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800'
-                                          : 'bg-rose-950/60 text-rose-300 border border-rose-800'
-                                      }`}
-                                    >
-                                      {rep.status}
-                                    </span>
+                                    <RepairStatus status={rep.status} />
                                     <span className="text-neutral-400 font-mono text-[11px]">
                                       Attempts: {rep.attempts}/3
                                     </span>
@@ -1621,7 +1683,7 @@ export default function DashboardPage() {
                                   {rep.diff && (
                                     <button
                                       onClick={() => {
-                                        copyText(cleanCode)
+                                        copyText(cleanCode ?? rep.diff ?? '')
                                         setCopiedFindingCleanId(f.id)
                                         setTimeout(() => setCopiedFindingCleanId(null), 2000)
                                       }}
@@ -1630,18 +1692,19 @@ export default function DashboardPage() {
                                       {copiedFindingCleanId === f.id ? (
                                         <>
                                           <Check className="w-3 h-3 text-emerald-400" />
-                                          Copied Code!
+                                          Copied!
                                         </>
                                       ) : (
                                         <>
                                           <Copy className="w-3 h-3" />
-                                          Copy Clean Code
+                                          {cleanCode ? 'Copy Clean Code' : 'Copy Diff'}
                                         </>
                                       )}
                                     </button>
                                   )}
                                 </div>
 
+                                {rep.error && <p className="text-rose-300">{rep.error}</p>}
                                 {rep.root_cause && (
                                   <div className="text-neutral-200 leading-relaxed">
                                     <span className="text-neutral-400 font-semibold">Root Cause: </span>
@@ -1668,7 +1731,7 @@ export default function DashboardPage() {
                   </div>
                 ) : (
                   <div className="text-xs text-neutral-400 py-6 text-center border border-dashed border-[#333] rounded-lg">
-                    {findings.length === 0
+                    {latestScan.status !== 'completed' ? 'Analysis incomplete.' : findings.length === 0
                       ? '✓ No static analysis findings detected in this snapshot!'
                       : 'No findings match the selected filters.'}
                   </div>
@@ -1687,9 +1750,14 @@ export default function DashboardPage() {
                   API Keys
                 </h2>
                 <p className="text-xs text-neutral-400 mt-0.5">
-                  Secret keys used by the SDKs and CLI to authenticate telemetry and snapshot uploads (limit: 5 active keys).
+                  SDKs use telemetry keys. Keep upload keys private in your CLI or CI environment. Five active keys per project.
                 </p>
               </div>
+              <select aria-label="Key purpose" className="bg-black border border-neutral-700 text-xs p-2"
+                value={keyScope} onChange={e => setKeyScope(e.target.value as ApiKeyItem["scope"])}>
+                <option value="telemetry">Telemetry only</option>
+                <option value="upload">Snapshot upload only</option>
+              </select>
               <button
                 id="create-api-key-btn"
                 onClick={handleCreateApiKey}
@@ -1720,7 +1788,7 @@ export default function DashboardPage() {
                   <div className="space-y-1">
                     <p className="text-sm font-medium text-neutral-300">No API keys yet</p>
                     <p className="text-xs text-neutral-500 max-w-sm mx-auto">
-                      Generate an API key and add it to your application to start capturing runtime errors.
+                      Use a telemetry key in your application. Keep upload keys out of browser code.
                     </p>
                   </div>
                   {selectedProject && (
@@ -1752,7 +1820,7 @@ export default function DashboardPage() {
                           <tr key={key.id} className="hover:bg-neutral-900/40 transition-colors">
                             <td className="py-3.5 px-4 font-mono font-medium text-neutral-200">
                               <span className="bg-neutral-900 px-2 py-0.5 rounded border border-[#2a2a2a]">
-                                {key.prefix}...
+                                {key.prefix}... · {key.scope}
                               </span>
                             </td>
                             <td className="py-3.5 px-4 text-neutral-400">
@@ -1879,7 +1947,7 @@ export default function DashboardPage() {
                 <Shield className="w-5 h-5 text-emerald-400" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-semibold text-white">Save your API Key</h3>
+                <h3 className="text-base font-semibold text-white">Save your {createdKeyData.scope} key</h3>
                 <p className="text-xs text-neutral-400">
                   Your new API key has been created for project <span className="text-white font-medium">{selectedProject?.name}</span>.
                 </p>
@@ -1902,7 +1970,7 @@ export default function DashboardPage() {
                 <input
                   type="text"
                   readOnly
-                  value={`TRIAGE_API_KEY=${createdKeyData.raw_key}`}
+                  value={`${createdKeyData.scope === 'upload' ? 'TRIAGE_UPLOAD_KEY' : 'TRIAGE_API_KEY'}=${createdKeyData.raw_key}`}
                   className="bg-transparent font-mono text-xs text-neutral-200 w-full focus:outline-none select-all"
                   id="api-key-display-input"
                 />
@@ -1976,6 +2044,22 @@ export default function DashboardPage() {
 
               {!loadingIncidentContext && selectedIncidentContext && (
                 <>
+                  <label className="grid gap-2 text-xs text-neutral-300">
+                    Incident release {selectedIncidentContext.incident.release ?? 'unknown'} · Snapshot match {selectedIncidentContext.snapshot_match}
+                    <select className="input-field min-w-0" disabled={runningRepair || !snapshotOptions}
+                      value={selectedIncidentContext.snapshot_match === 'manual' ? selectedIncidentContext.snapshot_id ?? '' : ''}
+                      onChange={e => handleInspectIncident(selectedIncidentContext.incident.id, e.target.value || undefined)}>
+                      <option value="">Automatic release match {selectedIncidentContext.snapshot_match === 'release' && selectedIncidentContext.snapshot_id}</option>
+                      {snapshotOptions?.map(option => (
+                        <option key={option.id} value={option.id} disabled={!option.available}>
+                          {option.release || 'No release'} · {new Date(option.created_at).toLocaleString()} · {option.id.slice(0, 8)}{option.available ? '' : ' (unavailable)'}
+                        </option>
+                      ))}
+                    </select>
+                    {!snapshotOptions && <span role="alert">Snapshot list unavailable. Reopen this incident to retry.</span>}
+                    {!selectedIncidentContext.snapshot_id && <span className="text-amber-300">Choose the snapshot that corresponds to this deployment before generating a repair.</span>}
+                  </label>
+
                   {/* Location & Enclosing Symbol */}
                   <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono bg-black/60 border border-[#222] rounded-lg px-3.5 py-2.5">
                     <span className="text-neutral-400">
@@ -2028,7 +2112,7 @@ export default function DashboardPage() {
                       </pre>
                     ) : (
                       <div className="p-4 rounded-lg border border-dashed border-[#333] text-neutral-500 text-center">
-                        No matching file found in the latest snapshot. Push your codebase with <code className="text-neutral-300">npx triage push</code>.
+                        No matching source available. Push your codebase with <code className="text-neutral-300">npx triage push</code>.
                       </div>
                     )}
                   </div>
@@ -2075,24 +2159,24 @@ export default function DashboardPage() {
                     </pre>
                   </div>
 
-                  {/* AI Repair Loop & Verified Diff */}
+                  {/* AI repair proposal */}
                   <div className="pt-3 border-t border-[#222] space-y-3">
                     <div className="flex items-center justify-between">
                       <div>
                         <div className="text-[11px] uppercase tracking-wider text-emerald-400 font-semibold">
-                          AI Automated Repair &amp; Verification
+                          AI repair proposal
                         </div>
                         <p className="text-[11px] text-neutral-500 mt-0.5">
-                          Uses AST slice + RAG docs to generate a patch and verify syntax/AST (up to 3 attempts).
+                          Uses code and related docs to propose a patch. Static checks only. Run your tests before applying.
                         </p>
                       </div>
                       <button
                         onClick={handleTriggerRepair}
-                        disabled={runningRepair || !selectedIncidentContext.matched_file}
+                        disabled={runningRepair || !selectedIncidentContext.snapshot_id || !selectedIncidentContext.matched_file}
                         className="bg-emerald-500 text-black hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold px-3 py-1.5 rounded flex items-center gap-1.5 cursor-pointer"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${runningRepair ? 'animate-spin' : ''}`} />
-                        {runningRepair ? 'Generating & Verifying…' : 'Generate AI Fix'}
+                        {runningRepair ? 'Generating & Checking…' : 'Generate AI Fix'}
                       </button>
                     </div>
 
@@ -2106,15 +2190,7 @@ export default function DashboardPage() {
                       <div className="border border-[#262626] bg-black/70 rounded-lg p-3.5 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
-                                repairAttempt.status === 'verified'
-                                  ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800'
-                                  : 'bg-rose-950/60 text-rose-300 border border-rose-800'
-                              }`}
-                            >
-                              {repairAttempt.status}
-                            </span>
+                            <RepairStatus status={repairAttempt.status} />
                             <span className="text-neutral-400 font-mono text-[11px]">
                               Attempts: {repairAttempt.attempts}/3
                             </span>
@@ -2140,16 +2216,7 @@ export default function DashboardPage() {
                         )}
 
                         {repairAttempt.diff && (() => {
-                          const diffLines = repairAttempt.diff.split('\n')
-                          const hunkMatch = repairAttempt.diff.match(/@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
-                          const startLine = hunkMatch ? Number(hunkMatch[1]) : null
-                          const lineCount = hunkMatch ? Number(hunkMatch[2] || '1') : null
-                          const endLine = startLine && lineCount ? startLine + lineCount - 1 : startLine
-                          const cleanCode = diffLines
-                            .filter((l) => !l.startsWith('--- ') && !l.startsWith('+++ ') && !l.startsWith('@@') && !l.startsWith('-'))
-                            .map((l) => (l.startsWith('+') || l.startsWith(' ') ? l.slice(1) : l))
-                            .join('\n')
-                            .trimEnd()
+                          const { startLine, endLine, cleanCode } = replacement(repairAttempt.diff || '') ?? {}
 
                           return (
                             <div className="space-y-1.5">
@@ -2165,26 +2232,28 @@ export default function DashboardPage() {
                                   )}
                                 </div>
                                 <div className="flex items-center gap-2">
-                                  <button
-                                    onClick={() => {
-                                      copyText(cleanCode)
-                                      setCopiedCleanCode(true)
-                                      setTimeout(() => setCopiedCleanCode(false), 2000)
-                                    }}
-                                    className="bg-emerald-500/20 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-500/30 text-[11px] px-2.5 py-1 rounded flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    {copiedCleanCode ? (
-                                      <>
-                                        <Check className="w-3 h-3 text-emerald-400" />
-                                        Copied Code!
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="w-3 h-3" />
-                                        Copy Clean Code
-                                      </>
-                                    )}
-                                  </button>
+                                  {cleanCode && (
+                                    <button
+                                      onClick={() => {
+                                        copyText(cleanCode)
+                                        setCopiedCleanCode(true)
+                                        setTimeout(() => setCopiedCleanCode(false), 2000)
+                                      }}
+                                      className="bg-emerald-500/20 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-500/30 text-[11px] px-2.5 py-1 rounded flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      {copiedCleanCode ? (
+                                        <>
+                                          <Check className="w-3 h-3 text-emerald-400" />
+                                          Copied Code!
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3 h-3" />
+                                          Copy Clean Code
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
                                   <button
                                     onClick={() => {
                                       copyText(repairAttempt.diff || '')

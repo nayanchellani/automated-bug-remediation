@@ -37,7 +37,7 @@ async def test_snapshot_upload_and_manifest_parsing(test_db):
         await session.refresh(project)
 
         raw_key, prefix, key_hash = generate_api_key()
-        api_key = ApiKey(project_id=project.id, prefix=prefix, key_hash=key_hash)
+        api_key = ApiKey(scope="upload", project_id=project.id, prefix=prefix, key_hash=key_hash)
         session.add(api_key)
         await session.commit()
 
@@ -99,6 +99,9 @@ async def test_snapshot_upload_and_manifest_parsing(test_db):
 
         # Check dependencies in DB
         async with test_db() as session:
+            saved = await session.get(Snapshot, data["id"])
+            with zipfile.ZipFile(saved.archive_path) as stored:
+                assert stored.namelist() == stored_paths
             deps = (await session.execute(
                 select(Dependency).where(Dependency.snapshot_id == data["id"])
             )).scalars().all()
@@ -136,7 +139,7 @@ async def test_zip_security_guards(test_db):
         await session.refresh(project)
 
         raw_key, prefix, key_hash = generate_api_key()
-        api_key = ApiKey(project_id=project.id, prefix=prefix, key_hash=key_hash)
+        api_key = ApiKey(scope="upload", project_id=project.id, prefix=prefix, key_hash=key_hash)
         session.add(api_key)
         await session.commit()
 
@@ -174,7 +177,7 @@ async def test_cross_user_snapshot_isolation(test_db):
         await session.refresh(proj_a)
 
         raw_key_a, prefix_a, hash_a = generate_api_key()
-        api_key_a = ApiKey(project_id=proj_a.id, prefix=prefix_a, key_hash=hash_a)
+        api_key_a = ApiKey(scope="upload", project_id=proj_a.id, prefix=prefix_a, key_hash=hash_a)
         session.add(api_key_a)
         await session.commit()
 

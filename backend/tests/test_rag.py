@@ -112,7 +112,7 @@ async def test_index_and_status(test_db, db_session, user, project):
 
         fake_vec = [0.1] * EMBEDDING_DIM
         with patch("app.core.rag.embed_texts", new_callable=AsyncMock) as mock_embed:
-            mock_embed.side_effect = lambda texts: [fake_vec for _ in texts]
+            mock_embed.side_effect = lambda texts, **kwargs: [fake_vec for _ in texts]
 
             async with make_client(user) as client:
                 resp = await client.post(f"/projects/{project.id}/rag/index")
@@ -136,7 +136,7 @@ async def test_index_and_status(test_db, db_session, user, project):
 async def test_rag_ownership_check(test_db, other_user, project):
     async with make_client(other_user) as client:
         resp = await client.post(f"/projects/{project.id}/rag/index")
-        assert resp.status_code == 403
+        assert resp.status_code == 404
 
 
 @pytest.mark.asyncio

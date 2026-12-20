@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, delete
+from sqlalchemy import case, select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -16,7 +16,7 @@ from app.models.snapshot import Snapshot
 from app.models.dependency import Dependency
 from app.models.vuln_audit import VulnAudit, Vulnerability
 from app.schemas.vuln_audit import VulnAuditOut, VulnerabilityOut
-from app.core.osv import batch_query
+from app.core.osv import AuditResult, batch_query
 
 logger = logging.getLogger(__name__)
 
@@ -30,12 +30,10 @@ MAX_AUDITS_PER_PROJECT = 5
 # ---------------------------------------------------------------------------
 
 async def _get_owned_project(project_id: int, user: User, db: AsyncSession) -> Project:
-    result = await db.execute(select(Project).where(Project.id == project_id))
+    result = await db.execute(select(Project).where(Project.id == project_id, Project.user_id == user.id))
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if project.user_id != user.id:
-        raise HTTPException(status_code=403, detail="Forbidden")
     return project
 
 
@@ -83,14 +81,10 @@ async def run_vuln_audit(
     await db.flush()   # get audit.id before inserting vulns
 
     try:
-        osv_vulns = await batch_query(list(deps))
-    except Exception as exc:
-        audit.status = "failed"
-        audit.finished_at = datetime.now(timezone.utc)
-        audit.error = str(exc)
-        await db.commit()
-        await db.refresh(audit)
-        return audit
+        result = await batch_query(list(deps))
+    except Exception:
+        logger.exception("OSV audit failed")
+        result = AuditResult([], "failed", "OSV audit failed.")
 
     # Persist vulnerabilities
     vuln_rows = [
@@ -105,11 +99,12 @@ async def run_vuln_audit(
             summary=v.summary,
             details=v.details,
         )
-        for v in osv_vulns
+        for v in result.vulns
     ]
     db.add_all(vuln_rows)
 
-    audit.status = "completed"
+    audit.status = result.status
+    audit.error = result.error
     audit.finished_at = datetime.now(timezone.utc)
     audit.vuln_count = len(vuln_rows)
 
@@ -173,7 +168,7 @@ async def get_latest_vuln_audit(
 )
 async def list_vulnerabilities(
     project_id: int,
-    severity: Optional[str] = Query(None, description="Filter by severity: CRITICAL, HIGH, MEDIUM, LOW"),
+    severity: Optional[str] = Query(None, description="Filter by severity: CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -193,7 +188,9 @@ async def list_vulnerabilities(
     q = select(Vulnerability).where(Vulnerability.audit_id == audit_id)
     if severity:
         q = q.where(Vulnerability.severity == severity.upper())
-    q = q.order_by(Vulnerability.severity)  # CRITICAL first alphabetically not ideal — see below
+    rank = case({"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3},
+                value=Vulnerability.severity, else_=4)
+    q = q.order_by(rank, Vulnerability.package_name, Vulnerability.osv_id)
 
     result = await db.execute(q)
     return result.scalars().all()

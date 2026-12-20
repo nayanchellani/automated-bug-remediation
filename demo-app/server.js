@@ -90,11 +90,9 @@ app.get('/crash-type-error', (req, res) => {
 
 // Crashing Route 2: ReferenceError
 app.get('/crash-reference-error', (req, res) => {
-  // Intentionally crash: Define a dummy service to prevent reference error, or safely handle it
-  const nonExistentService = { performAction: () => { } }
+  // Deliberately call an undeclared service for the runtime error demo.
   nonExistentService.performAction()
-  res.send('Success')
-}
+})
 
 // Route 3: Manual Exception Capture
 app.get('/manual-capture', async (req, res) => {

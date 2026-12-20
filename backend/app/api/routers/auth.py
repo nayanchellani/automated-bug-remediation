@@ -12,12 +12,9 @@ router = APIRouter()
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 async def register(user_in: UserCreate, db: AsyncSession = Depends(get_db)):
 
-    existing_user = await user_service.get_user_by_email(db, user_in.email)
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
-        
-
     user = await user_service.create_user(db, user_in)
+    if user is None:
+        raise HTTPException(status_code=400, detail="Email already registered")
     return user
 
 @router.post("/login", response_model=Token)

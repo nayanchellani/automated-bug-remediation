@@ -111,6 +111,7 @@ export interface ApiKeyItem {
   id: number
   project_id: number
   prefix: string
+  scope: 'telemetry' | 'upload'
   created_at: string
   last_used_at: string | null
   revoked_at: string | null
@@ -120,6 +121,7 @@ export interface ApiKeyCreatedResponse {
   id: number
   project_id: number
   prefix: string
+  scope: 'telemetry' | 'upload'
   raw_key: string
   created_at: string
 }
@@ -131,6 +133,7 @@ export interface Incident {
   file: string | null
   line: number | null
   count: number
+  release: string | null
   first_seen: string
   last_seen: string
 }
@@ -168,7 +171,7 @@ export interface VulnerabilityOut {
   ecosystem: string
   installed_version: string | null
   fixed_version: string | null
-  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN'
   summary: string
 }
 
@@ -176,7 +179,7 @@ export interface VulnAuditOut {
   id: string
   project_id: number
   snapshot_id: string
-  status: 'running' | 'completed' | 'failed'
+  status: 'running' | 'completed' | 'partial' | 'failed'
   started_at: string
   finished_at: string | null
   vuln_count: number
@@ -202,7 +205,7 @@ export interface ScanOut {
   id: string
   project_id: number
   snapshot_id: string
-  status: 'running' | 'completed' | 'failed'
+  status: 'running' | 'completed' | 'partial' | 'failed'
   started_at: string
   finished_at: string | null
   files_analyzed: number
@@ -214,7 +217,7 @@ export interface OrchestratedScanOut {
   id: string
   project_id: number
   snapshot_id: string
-  status: 'pending' | 'running' | 'completed' | 'failed'
+  status: 'pending' | 'running' | 'completed' | 'partial' | 'failed'
   current_stage: string
   health_score: number | null
   vuln_audit_id: string | null
@@ -261,7 +264,7 @@ export interface FixAttemptOut {
   incident_id: number | null
   finding_id: string | null
   snapshot_id: string | null
-  status: 'pending' | 'generating' | 'verified' | 'failed'
+  status: 'pending' | 'generating' | 'verified' | 'static_passed' | 'unverified' | 'failed'
   attempts: number
   root_cause: string | null
   patched_file: string | null
@@ -273,6 +276,7 @@ export interface FixAttemptOut {
 }
 
 export interface IncidentContextOut {
+  snapshot_match: 'release' | 'manual' | 'unmatched' | 'ambiguous' | 'unavailable'
   incident: Incident
   stack: string
   snapshot_id: string | null
@@ -286,19 +290,46 @@ export interface IncidentContextOut {
   related_docs: RagSearchHitOut[]
 }
 
+export interface SnapshotOption extends Omit<Snapshot, 'tree'> {
+  release: string | null
+  available: boolean
+}
+
+export interface ModelSelection {
+  chat_model: string
+  embedding_model: string
+}
+
+export interface AiSettings extends ModelSelection {
+  chat_models: Record<string, string[]>
+  embedding_models: Record<string, string[]>
+  keys: Record<string, { saved: boolean; available: boolean }>
+  encryption_ready: boolean
+}
+
 export const projectApi = {
+  getAi: (id: number, signal?: AbortSignal) => api.get<AiSettings>(`/projects/${id}/ai`, { signal }),
+  updateAi: (id: number, models: ModelSelection) => api.put<AiSettings>(`/projects/${id}/ai`, models),
+  saveKey: (id: number, provider: string, api_key: string) =>
+    api.put<void>(`/projects/${id}/ai/keys/${encodeURIComponent(provider)}`, { api_key }),
+  testKey: (id: number, provider: string) =>
+    api.post<void>(`/projects/${id}/ai/keys/${encodeURIComponent(provider)}/test`),
+  deleteKey: (id: number, provider: string) =>
+    api.delete<void>(`/projects/${id}/ai/keys/${encodeURIComponent(provider)}`),
+  listSnapshots: (id: number, signal?: AbortSignal) =>
+    api.get<SnapshotOption[]>(`/projects/${id}/snapshots`, { signal }),
   list: () => api.get<Project[]>('/projects'),
   create: (name: string) => api.post<Project>('/projects', { name }),
   get: (id: number) => api.get<Project>(`/projects/${id}`),
   delete: (id: number) => api.delete<{ message: string; id: number }>(`/projects/${id}`),
   listApiKeys: (projectId: number, signal?: AbortSignal) =>
     api.get<ApiKeyItem[]>(`/projects/${projectId}/api-keys`, { signal }),
-  createApiKey: (projectId: number) => api.post<ApiKeyCreatedResponse>(`/projects/${projectId}/api-keys`),
+  createApiKey: (projectId: number, scope: ApiKeyItem["scope"]) => api.post<ApiKeyCreatedResponse>(`/projects/${projectId}/api-keys`, null, { params: { scope } }),
   revokeApiKey: (projectId: number, keyId: number) => api.delete<{ message: string; id: number }>(`/projects/${projectId}/api-keys/${keyId}`),
   listIncidents: (projectId: number, limit = 20, offset = 0, signal?: AbortSignal) =>
     api.get<Incident[]>(`/projects/${projectId}/incidents?limit=${limit}&offset=${offset}`, { signal }),
-  getIncidentContext: (projectId: number, incidentId: number, signal?: AbortSignal) =>
-    api.get<IncidentContextOut>(`/projects/${projectId}/incidents/${incidentId}/context`, { signal }),
+  getIncidentContext: (projectId: number, incidentId: number, snapshot_id?: string, signal?: AbortSignal) =>
+    api.get<IncidentContextOut>(`/projects/${projectId}/incidents/${incidentId}/context`, { params: { snapshot_id }, signal }),
   getLatestSnapshot: (projectId: number, signal?: AbortSignal) =>
     api.get<Snapshot>(`/projects/${projectId}/snapshots/latest`, { signal }),
   getDependencies: (projectId: number, signal?: AbortSignal) =>
@@ -328,8 +359,8 @@ export const projectApi = {
     api.get<RagStatusOut>(`/projects/${projectId}/rag/status`, { signal }),
   searchDocs: (projectId: number, q: string, k = 5, signal?: AbortSignal) =>
     api.get<RagSearchOut>(`/projects/${projectId}/rag/search?q=${encodeURIComponent(q)}&k=${k}`, { signal }),
-  triggerRepair: (projectId: number, incidentId: number) =>
-    api.post<FixAttemptOut>(`/projects/${projectId}/incidents/${incidentId}/repair`),
+  triggerRepair: (projectId: number, incidentId: number, snapshot_id: string, signal?: AbortSignal) =>
+    api.post<FixAttemptOut>(`/projects/${projectId}/incidents/${incidentId}/repair`, null, { params: { snapshot_id }, signal }),
   listRepairs: (projectId: number, incidentId: number, signal?: AbortSignal) =>
     api.get<FixAttemptOut[]>(`/projects/${projectId}/incidents/${incidentId}/repairs`, { signal }),
   triggerFindingRepair: (projectId: number, findingId: string) =>

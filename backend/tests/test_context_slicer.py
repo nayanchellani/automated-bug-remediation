@@ -16,6 +16,8 @@ from httpx import AsyncClient, ASGITransport
 
 from app.main import app
 from app.api.deps import get_current_user
+from unittest.mock import patch
+
 from app.core.context_slicer import match_snapshot_path, slice_code_context, normalize_raw_path
 from app.models.user import User
 from app.models.project import Project
@@ -153,6 +155,7 @@ async def test_get_incident_context_correlates_snapshot_and_findings(test_db, db
             archive_path=zip_path,
         )
         db_session.add(snap)
+        await db_session.flush()
 
         inc = ErrorEvent(
             project_id=project.id,
@@ -195,12 +198,23 @@ async def test_get_incident_context_correlates_snapshot_and_findings(test_db, db
         db_session.add(finding)
         await db_session.commit()
         await db_session.refresh(inc)
+        newer = Snapshot(project_id=project.id, sha256="different", file_count=0, total_bytes=0,
+                         tree=[], archive_path=zip_path)
+        db_session.add(newer)
+        await db_session.commit()
 
         async with make_client(user) as client:
-            resp = await client.get(f"/projects/{project.id}/incidents/{inc.id}/context")
+            with patch("app.api.routers.repair.run_finding_repair_loop") as generate:
+                generate.return_value = dict(id="test", project_id=project.id, status="unverified",
+                                             attempts=1, created_at=now)
+                result = await client.post(f"/projects/{project.id}/findings/{finding.id}/repair")
+                assert result.status_code == 201
+                assert generate.await_args.args[2].id == snap.id
+            resp = await client.get(f"/projects/{project.id}/incidents/{inc.id}/context", params={"snapshot_id": snap.id})
 
         assert resp.status_code == 200, resp.text
         data = resp.json()
+        assert data["snapshot_match"] == "manual"
         assert data["matched_file"] == "server.js"
         assert data["enclosing_symbol"] == "app.get('/crash')"
         assert "> 3 |   nonExistentService.performAction()" in data["code_slice"]

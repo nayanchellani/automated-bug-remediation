@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -8,18 +9,19 @@ from sqlalchemy import func
 from app.api.deps import get_db, get_current_user
 from app.models.user import User
 from app.models.project import Project
+from typing import Literal
 from app.models.api_key import ApiKey
 from app.models.error_event import ErrorEvent
-from app.models.snapshot import Snapshot
+from app.api.routers.snapshots import resolve_incident_snapshot
 from app.models.scan import Scan
 from app.models.finding import Finding
 from app.schemas.project import ProjectCreate, ProjectOut
 from app.schemas.api_key import ApiKeyOut, ApiKeyCreatedOut
 from app.schemas.ingest import IncidentOut, IncidentContextOut
 from app.core.security import generate_api_key
-from app.core.config import settings
 from app.core.context_slicer import match_snapshot_path, read_file_from_snapshot, slice_code_context, normalize_raw_path
-from app.core.rag import get_rag_status, retrieve_relevant_docs
+from app.core.llm import ProviderError
+from app.core.rag import retrieve_relevant_docs
 
 router = APIRouter()
 
@@ -81,6 +83,7 @@ async def delete_project(
 @router.post("/{project_id}/api-keys", response_model=ApiKeyCreatedOut, status_code=status.HTTP_201_CREATED)
 async def create_api_key(
     project_id: int,
+    scope: Literal["telemetry", "upload"] = "telemetry",
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -110,6 +113,7 @@ async def create_api_key(
 
     raw_key, prefix, key_hash = generate_api_key()
     api_key = ApiKey(
+        scope=scope,
         project_id=project.id,
         prefix=prefix,
         key_hash=key_hash,
@@ -123,6 +127,7 @@ async def create_api_key(
         project_id=api_key.project_id,
         prefix=api_key.prefix,
         raw_key=raw_key,
+        scope=api_key.scope,
         created_at=api_key.created_at,
     )
 
@@ -206,6 +211,7 @@ async def list_project_incidents(
 async def get_incident_context(
     project_id: int,
     incident_id: int,
+    snapshot_id: str | None = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -223,13 +229,9 @@ async def get_incident_context(
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
 
-    snap_res = await db.execute(
-        select(Snapshot)
-        .where(Snapshot.project_id == project.id)
-        .order_by(Snapshot.created_at.desc())
-        .limit(1)
-    )
-    snapshot = snap_res.scalar_one_or_none()
+    snapshot, match = await resolve_incident_snapshot(db, incident, snapshot_id)
+    if snapshot is None:
+        return IncidentContextOut(incident=incident, stack=incident.stack, snapshot_match=match)
 
     matched_file = None
     enclosing_symbol = None
@@ -238,7 +240,7 @@ async def get_incident_context(
     imports: List[str] = []
     code_slice = None
 
-    if snapshot and incident.file:
+    if incident.file:
         matched_file = match_snapshot_path(incident.file, snapshot.tree or [])
         if matched_file:
             code = read_file_from_snapshot(snapshot.archive_path, matched_file)
@@ -254,7 +256,7 @@ async def get_incident_context(
     correlated_findings: List[Finding] = []
     scan_res = await db.execute(
         select(Scan)
-        .where(Scan.project_id == project.id)
+        .where(Scan.project_id == project.id, Scan.snapshot_id == snapshot.id, Scan.status == "completed")
         .order_by(Scan.started_at.desc())
         .limit(1)
     )
@@ -271,21 +273,20 @@ async def get_incident_context(
                 if incident.line is None or abs(f.line - incident.line) <= 10:
                     correlated_findings.append(f)
 
-    # Retrieve related project docs via RAG if indexed & GEMINI_API_KEY is set
-    related_docs = []
-    if settings.GEMINI_API_KEY:
-        try:
-            rag_st = await get_rag_status(project.id, db)
-            if rag_st.get("indexed_chunks", 0) > 0:
-                q_str = f"{incident.name}: {incident.message} in {target_match or ''}".strip()
-                related_docs = await retrieve_relevant_docs(project.id, q_str, db, top_k=3)
-        except Exception:
-            related_docs = []
+    query = f"{incident.name}: {incident.message} in {target_match or ''}".strip()
+    try:
+        related_docs = await retrieve_relevant_docs(
+            project.id, query, db, top_k=3, snapshot_id=snapshot.id
+        )
+    except ProviderError as exc:
+        logging.getLogger(__name__).warning("Document retrieval failed (%s)", type(exc).__name__)
+        related_docs = []
 
     return IncidentContextOut(
         incident=incident,
         stack=incident.stack,
-        snapshot_id=snapshot.id if snapshot else None,
+        snapshot_id=snapshot.id,
+        snapshot_match=match,
         matched_file=matched_file,
         enclosing_symbol=enclosing_symbol,
         start_line=start_line,

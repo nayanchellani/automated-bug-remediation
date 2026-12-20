@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, UniqueConstraint, Index
+from sqlalchemy import Boolean, Column, Integer, String, Text, DateTime, ForeignKey, UniqueConstraint, Index
 from sqlalchemy.orm import relationship
 from app.db.session import Base
 
@@ -23,6 +23,7 @@ class ErrorEvent(Base):
     method = Column(String(10), nullable=True)
     environment = Column(String(50), nullable=True)
     release = Column(String(100), nullable=True)
+    release_scoped = Column(Boolean, default=True, nullable=False)
     count = Column(Integer, default=1, nullable=False)
     first_seen = Column(DateTime(timezone=True), nullable=False)
     last_seen = Column(DateTime(timezone=True), nullable=False)

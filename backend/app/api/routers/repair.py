@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import os
 from typing import List
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_current_user
+from app.api.routers.snapshots import resolve_incident_snapshot
 from app.models.user import User
 from app.models.project import Project
 from app.models.error_event import ErrorEvent
@@ -20,12 +23,10 @@ router = APIRouter(prefix="/projects", tags=["repair"])
 
 
 async def _get_owned_project(project_id: int, user: User, db: AsyncSession) -> Project:
-    res = await db.execute(select(Project).where(Project.id == project_id))
+    res = await db.execute(select(Project).where(Project.id == project_id, Project.user_id == user.id))
     project = res.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if project.user_id != user.id:
-        raise HTTPException(status_code=403, detail="Forbidden")
     return project
 
 
@@ -37,6 +38,7 @@ async def _get_owned_project(project_id: int, user: User, db: AsyncSession) -> P
 async def trigger_incident_repair(
     project_id: int,
     incident_id: int,
+    snapshot_id: str | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -49,13 +51,12 @@ async def trigger_incident_repair(
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
 
-    snap_res = await db.execute(
-        select(Snapshot)
-        .where(Snapshot.project_id == project_id)
-        .order_by(Snapshot.created_at.desc())
-        .limit(1)
-    )
-    snapshot = snap_res.scalar_one_or_none()
+    snapshot, match = await resolve_incident_snapshot(db, incident, snapshot_id)
+    if snapshot is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Snapshot {match}. Select an available project snapshot before repairing.",
+        )
 
     return await run_repair_loop(project_id, incident, snapshot, db)
 
@@ -103,13 +104,13 @@ async def trigger_finding_repair(
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found")
 
-    snap_res = await db.execute(
+    snapshot = await db.scalar(
         select(Snapshot)
-        .where(Snapshot.project_id == project_id)
-        .order_by(Snapshot.created_at.desc())
-        .limit(1)
+        .join(Scan, Scan.snapshot_id == Snapshot.id)
+        .where(Scan.id == finding.scan_id, Scan.project_id == project_id, Snapshot.project_id == project_id)
     )
-    snapshot = snap_res.scalar_one_or_none()
+    if not snapshot or not os.path.isfile(snapshot.archive_path):
+        raise HTTPException(status_code=409, detail="Scan snapshot unavailable")
 
     return await run_finding_repair_loop(project_id, finding, snapshot, db)
 

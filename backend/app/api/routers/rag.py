@@ -9,18 +9,17 @@ from app.models.user import User
 from app.models.project import Project
 from app.models.snapshot import Snapshot
 from app.schemas.rag import RagIndexOut, RagStatusOut, RagSearchOut
+from app.core.llm import ProviderError
 from app.core.rag import index_snapshot_docs, get_rag_status, retrieve_relevant_docs
 
 router = APIRouter(prefix="/projects", tags=["rag"])
 
 
 async def _get_owned_project(project_id: int, user: User, db: AsyncSession) -> Project:
-    res = await db.execute(select(Project).where(Project.id == project_id))
+    res = await db.execute(select(Project).where(Project.id == project_id, Project.user_id == user.id))
     project = res.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if project.user_id != user.id:
-        raise HTTPException(status_code=403, detail="Forbidden")
     return project
 
 
@@ -47,10 +46,9 @@ async def index_project_docs(
 
     try:
         result = await index_snapshot_docs(project_id, snapshot, db)
-    except RuntimeError as exc:
+    except ProviderError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Embedding service error: {exc}")
+    await db.commit()
 
     return result
 
@@ -79,7 +77,7 @@ async def search_project_docs(
 
     try:
         results = await retrieve_relevant_docs(project_id, q.strip(), db, top_k=k)
-    except RuntimeError as exc:
+    except ProviderError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
 
     return RagSearchOut(query=q.strip(), results=results)

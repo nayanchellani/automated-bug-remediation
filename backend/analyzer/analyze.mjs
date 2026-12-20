@@ -258,6 +258,7 @@ function main() {
 
   const findings = []
   let filesAnalyzed = 0
+  let truncated = false
 
   for (const full of walk(absRoot)) {
     const rel = path.relative(absRoot, full).split(path.sep).join('/')
@@ -285,11 +286,12 @@ function main() {
 
     filesAnalyzed++
     const fileFindings = isJson ? analyzeJson(rel, source) : analyzeScript(rel, source, ext)
+    if (fileFindings.length > MAX_FINDINGS_PER_FILE) truncated = true
     findings.push(...fileFindings.slice(0, MAX_FINDINGS_PER_FILE))
   }
 
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column)
-  process.stdout.write(JSON.stringify({ filesAnalyzed, findings }))
+  process.stdout.write(JSON.stringify({ filesAnalyzed, findings, truncated }))
 }
 
 main()

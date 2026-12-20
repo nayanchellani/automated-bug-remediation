@@ -1,4 +1,5 @@
 import * as path from 'path'
+import { encodePayload } from './payload'
 import { scrub } from './scrub'
 
 export { scrub }
@@ -132,7 +133,7 @@ async function sendPayload(payload: ErrorPayload): Promise<boolean> {
         'Content-Type': 'application/json',
         'X-API-Key': apiKey,
       },
-      body: JSON.stringify(payload),
+      body: encodePayload(payload),
       signal: controller.signal,
     })
     return res.ok
