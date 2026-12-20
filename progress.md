@@ -1,233 +1,168 @@
 # Triage Engine — Build Progress
 
-## Legend
-- ✅ Done
-- ⚠️ Partial / has known gaps
-- ❌ Not started
+The local demo now captures browser and server errors, matches them to uploaded source, and shows a Gemini repair in the dashboard. **Verification is static only.** A passing patch still needs human review and runtime tests before anyone applies it.
 
----
+## Latest verification
 
-## Phase 0 — Monorepo Setup
+| Check | Recorded result |
+| --- | --- |
+| Docker and PostgreSQL | All four Compose services started. Alembic applied migrations 001–012 on a fresh database. The local credential rotation preserved all 4 users, 7 projects and 11 repairs present before the change. |
+| Backend | 57 tests passed including the live Gemini demo under Python 3.12 against a disposable PostgreSQL database with pgvector. Three dependency deprecation warnings remain. |
+| Demo and SDK | Both demo tests passed. Node and browser SDK test scripts passed against built output. |
+| Frontend | Production build, source lint, TypeScript checks and both [diff replacement tests](frontend/tests/replacement.test.mjs) passed. |
+| Live Chrome capture | The handler exception at `Counter.jsx:85` reached ingestion with HTTP 202. The same run captured the server exception at `server.js:67`. Earlier runs also captured an unhandled rejection and a React render failure. |
+| Live indexing and scan | The demo upload contained 7 files and excluded `.env`. Gemini indexed one document. The full scan reported 87/100 and two findings, including a HIGH advisory for `body-parser` 1.20.8 with a reported fix in 1.20.9. Future scans may differ. |
+| Live repair | Release `v1.0.0` selected the matching snapshot. After the scope fix, Gemini changed only `const items = undefined` to `const items = []` in one attempt. The dashboard showed one diff section and `static_passed`. An earlier run confirmed history survived a reload. No generated patch was applied or executed. |
+| Model evaluation | Gemini matched all five synthetic references and passed all five static checks. OpenAI passed mocked integration tests. Live OpenAI evaluation was skipped because no key was available. See [evaluation method and limitations](eval/README.md). |
 
-| Item | Status | Notes |
-|------|--------|-------|
-| Monorepo folder structure created | ✅ | `backend/`, `frontend/`, `sdk-node/`, `sdk-python/`, `sandbox/`, `demo-app/`, `eval/` |
-| `memory.md` architecture document | ✅ | Full tech stack, data model, roadmap documented |
-| `docker-compose.yml` | ✅ | `db` (pgvector pg16, healthcheck), `db_test` (port 5433, tmpfs), `backend`, `frontend`. Redis is not configured (not needed yet) |
-| Dockerfiles | ✅ | `backend/Dockerfile` is multi-stage: it copies a Node 22 binary plus the analyzer's `node_modules` into the Python 3.12 image and runs `alembic upgrade head` on start. `frontend/Dockerfile` runs the Vite dev server. Both are dev-oriented (`--reload`, no production build) |
-| FastAPI app bootstrapped (`main.py`) | ✅ | `lifespan` context manager, health check endpoint |
-| SQLAlchemy async engine (`db/session.py`) | ✅ | `create_async_engine`, `async_sessionmaker`, `Base` |
-| Pydantic settings (`core/config.py`) | ✅ | `DATABASE_URL`, `SECRET_KEY`, token expiry settings, reads from `.env` |
-| CORS middleware | ✅ | Origins come from `CORS_ORIGINS` (default `localhost:5173,localhost:3000`), credentials allowed |
-| React + Vite + TypeScript frontend | ✅ | Vite project scaffolded |
-| Tailwind CSS v4 | ✅ | Configured with `@theme` design tokens |
-| Frontend dependencies | ✅ | `axios`, `react-router-dom`, `lucide-react`, `clsx` installed |
-| Frontend API URL | ✅ | `VITE_API_BASE_URL` (default `http://localhost:8000`), see `frontend/.env.example` |
-| **Database: PostgreSQL + pgvector** | ✅ | Required for the app and the tests. The SQLite fallback was removed; `backend/triage.db` is a stale leftover file, now gitignored and untracked |
+## Phase 0 — Local environment and database
 
----
+[Docker Compose](docker-compose.yml) runs PostgreSQL 16 with pgvector, a disposable test database, FastAPI and the Vite frontend. The Python 3.12 backend image includes Node 22 and Babel for analysis. The Express demo runs separately. See [setup and upgrade instructions](README.md#local-setup).
 
-## Feature 1 — Auth & Tenant Projects
+| Location | Purpose |
+| --- | --- |
+| Root `.env` | Separate development and test database names, users and passwords. See [database template](.env.example). PostgreSQL ports 5432 and 5433 bind to localhost. |
+| `backend/.env` | JWT signing key, token lifetimes, Fernet encryption key and optional provider defaults. See [backend template](backend/.env.example). |
+| `demo-app/.env` | Use separate telemetry and upload keys. The Node CLI reads `TRIAGE_UPLOAD_KEY`. The Express server reads process environment variables, so load the file when launching it. |
+| PostgreSQL and `backend/storage/` | PostgreSQL holds application records, encrypted project provider keys and vectors. Uploaded ZIP files live on disk. |
 
-### Backend
+All three environment files are Git-ignored. Compose no longer overrides the JWT signing key with a placeholder. The [settings loader](backend/app/core/config.py) requires at least 32 characters, builds the database URL from environment values and permits an explicit `DATABASE_URL` override. Alembic handles escaped URL characters. SQLAlchemy hides query parameters and disables SQL echo.
 
-| Item | Status | Notes |
-|------|--------|-------|
-| `User` SQLAlchemy model | ✅ | `id`, `email`, `password_hash` — table auto-created on startup |
-| `UserCreate`, `UserOut`, `Token` Pydantic schemas | ✅ | In `schemas/user.py` |
-| Password hashing — **Argon2** | ⚠️ | `core/security.py` imports Argon2 via `passlib`. `user_service.py` has a fallback stub if import fails — should be cleaned up |
-| `get_user_by_email()` service | ✅ | Async SQLAlchemy select |
-| `create_user()` service | ✅ | Hashes password, inserts user, returns ORM object |
-| `authenticate_user()` service | ✅ | Looks up user, verifies hash |
-| JWT access token generation | ✅ | 15-min expiry, `sub` = user ID, `type` = `"access"` |
-| JWT refresh token generation | ✅ | 7-day expiry, `type` = `"refresh"` |
-| `POST /auth/register` | ✅ | 400 if email exists, returns `UserOut` |
-| `POST /auth/login` | ✅ | Returns `access_token`, sets `refresh_token` httpOnly cookie |
-| `POST /auth/refresh` | ✅ | Reads refresh cookie, issues new access token |
-| `POST /auth/logout` | ✅ | Deletes refresh cookie |
-| `get_current_user` dependency | ✅ | JWT decode → user lookup, reusable across all protected routes |
-| `get_db` dependency | ✅ | Yields `AsyncSession`, auto-closes after request |
-| **User scoping** | ✅ | Scoped directly by `user_id` |
-| **Projects model** | ✅ | `id`, `name`, `user_id`, `created_at` in `models/project.py` |
+The existing PostgreSQL role password and JWT signing key were rotated. Existing sessions require a fresh login. The Fernet key stayed unchanged so saved provider keys remain readable. Changing an initialization variable alone does not update a role on an existing volume.
 
-### Frontend
+The [test fixture](backend/tests/conftest.py) uses the test settings or an explicit `TEST_DATABASE_URL`. It rejects the application database name and requires a separate name ending in `_test`. Tests create and drop mapped tables. Migration checks run separately.
 
-| Item | Status | Notes |
-|------|--------|-------|
-| Axios API client (`lib/api.ts`) | ✅ | `withCredentials: true`, attaches Bearer token from in-memory AuthContext |
-| Auto token refresh interceptor | ✅ | On 401, hits `/auth/refresh`, retries original request |
-| Login page (`pages/LoginPage.tsx`) | ✅ | Form → `POST /auth/login` → sets in-memory token → redirects to `/dashboard` |
-| Signup page (`pages/SignupPage.tsx`) | ✅ | Register → auto-login → redirects to `/dashboard` |
-| `PrivateRoute` guard | ✅ | Checks in-memory token, handles silent token refresh on boot |
-| React Router setup (`App.tsx`) | ✅ | `/login`, `/signup`, `/dashboard` routes wrapped with `AuthProvider` |
-| Dashboard page (`pages/DashboardPage.tsx`) | ✅ | Project view, API Keys table, revoke action, modal with copy button & warning |
-| Design system — Vercel aesthetic | ✅ | Dark mode, 1px borders, high-contrast white CTAs, Inter font |
+## Feature 1 — Authentication and user-owned projects
 
----
+- Registration creates the user and default project in one transaction. [User services](backend/app/services/user_service.py) use Argon2 hashing and verification without a fallback stub.
+- [Auth routes](backend/app/api/routers/auth.py) support registration, login, refresh and logout. The defaults are 15-minute access tokens and 7-day refresh tokens in HTTP-only cookies.
+- Projects belong directly to users. Owners can create, list, view and delete projects. Audit, orchestration, retrieval and repair routes return 404 for projects outside the current account.
+- The [Axios client](frontend/src/lib/api.ts) keeps access tokens in memory, shares one refresh request across concurrent 401 responses and retries the original requests. Protected routes restore the session on startup.
 
-## Feature 2 — API Keys & Error Ingestion
-✅ Completed.
+## Feature 2 — API keys, ingestion and the demo
 
-**Implementation Status:**
-- `projects` model & full CRUD endpoints (`POST /projects`, `GET /projects`, `GET /projects/{id}`, `DELETE /projects/{id}`) ✅
-- Atomic user + default project creation on registration (`user_service.py`) ✅
-- `api_keys` model (`id`, `project_id`, `prefix`, `key_hash`, `created_at`, `last_used_at`, `revoked_at`) ✅
-- `generate_api_key()` (`tk_live_...` with SHA-256 hash & prefix) ✅
-- `POST /projects/{id}/api-keys` — creates key, returns raw key once, enforces 5 active keys limit with row lock (`with_for_update`) ✅
-- `GET /projects/{id}/api-keys` — returns prefix, timestamps, revoked status (never hash) ✅
-- `DELETE /projects/{id}/api-keys/{key_id}` — strict project & key ownership verification, sets `revoked_at` ✅
-- `get_project_from_api_key` dependency — reads `X-API-Key`, throttles `last_used_at` writes (>60s), returns constant 401 on failure ✅
-- Machine-facing `GET /sdk/validate` endpoint for SDK init check ✅
-- `001_initial_schema` migration includes `CREATE EXTENSION IF NOT EXISTS vector;` on Postgres ✅
-- Docker Compose includes `db_test` service on port 5433 with `tmpfs` ✅
-- Strict PostgreSQL test requirement in `conftest.py` (no silent SQLite fallback) ✅
-- `error_events` model & migration (`002_error_events.py`) with unique constraint on `(project_id, fingerprint)` and index on `(project_id, last_seen)` ✅
-- Server-side authoritative fingerprinting (`app/core/fingerprint.py`) picking first in-app frame or normalized message with IDs/numbers stripped ✅
-- `POST /ingest/error` route with `pg_insert` upsert (increments count, updates `last_seen` and latest message) ✅
-- `slowapi` rate limiting on ingest endpoint (100 req/min per key) ✅
-- 64KB Content-Length payload protection (HTTP 413) ✅
-- `GET /projects/{id}/incidents` endpoint with ownership check, ordered by `last_seen DESC` ✅
-- Frontend Live Incidents table polling every 4s, with install code snippet empty state and tabs ✅
-- `@triage/sdk` Node.js SDK (`sdk-node/`) with relative path frame parsing and `in_app` detection ✅
-- Express demo app (`demo-app/`) with crashing endpoints and middleware integration ✅
-- Integration test suite (`test_api_keys.py`, `test_ingest.py`) ✅
+- [Project keys](backend/app/api/routers/projects.py) are shown once, stored as SHA-256 hashes and revocable. A project row lock enforces the five-active-key limit. Clients send `X-API-Key` and can call `GET /sdk/validate`.
+- [Ingestion](backend/app/api/routers/ingest.py) accepts `POST /ingest/error`, limits requests to 100 per minute per key and atomically updates incident counts. The 64 KiB guard returns 413 for oversized payloads and 400 for malformed `Content-Length` values.
+- New fingerprints include the release and a version marker. Identical errors from different releases stay separate. Existing incidents may combine releases, so the dashboard requires manual matching for those rows.
+- The dashboard polls owner-scoped incidents while the incident tab is visible, supports pagination and reports paused updates. Switching projects clears the previous view and cancels initial data requests.
 
----
+### Python SDK and FastAPI demo
 
-## Feature 3 — Project Snapshot, Structure & Libraries (Non-GitHub)
-✅ Completed.
+The [Python SDK](sdk-python/README.md) captures uncaught main-thread, worker-thread, asyncio and HTTP exceptions. It also supports manual reporting. It sends scrubbed frames innermost first, batches repeats, bounds queue size and flushes on exit. The CLI uploads source without Node. The wheel passed eight tests in an isolated Python 3.14 environment.
 
-**Implementation Status:**
-- `Snapshot` and `Dependency` models ([snapshot.py](file:///d:/code/automated-bug-remediation/automated-bug-remediation/backend/app/models/snapshot.py), [dependency.py](file:///d:/code/automated-bug-remediation/automated-bug-remediation/backend/app/models/dependency.py)) & migration `003_snapshots_dependencies.py` ✅
-- OSV ecosystem names (`npm`, `PyPI`) used directly in database models ✅
-- In-memory hostile zip parser ([snapshots.py](file:///d:/code/automated-bug-remediation/automated-bug-remediation/backend/app/api/routers/snapshots.py)): 20MB archive limit, 100MB uncompressed limit, 5,000 file cap, zip-slip protection, server-side secret filtering (`.env*`, `*.pem`, `*.key`, `id_rsa*`) ✅
-- Server-side manifest parser ([manifest_parser.py](file:///d:/code/automated-bug-remediation/automated-bug-remediation/backend/app/core/manifest_parser.py)) for `package-lock.json`, `package.json`, and `requirements.txt` with lockfile priority ✅
-- Project snapshot retention pruning (keeps latest 3 snapshots & removes old zip archives) ✅
-- Owner-verified endpoints (`GET /projects/{id}/snapshots/latest`, `GET /projects/{id}/dependencies`) ✅
-- `triage push` CLI in `@triage/sdk` ([bin/triage.js](file:///d:/code/automated-bug-remediation/automated-bug-remediation/sdk-node/bin/triage.js)) with hard excludes (`node_modules`, `.git`, `.env*`, etc.) and multipart upload ✅
-- Frontend **Structure** tab with collapsible file tree, size badges, and `npx triage push` empty state ✅
-- Frontend **Libraries** tab displaying package name, exact/approximate version, dev/prod badge, ecosystem, and source manifest ✅
-- Backend integration tests ([test_snapshots.py](file:///d:/code/automated-bug-remediation/automated-bug-remediation/backend/tests/test_snapshots.py)) covering valid upload, zip-slip rejection, secret filtering, and cross-user isolation ✅
+The [live integration test](backend/tests/test_python_sdk.py) uploaded the [demo](demo-app-python/app.py) and captured all four failure types. Twenty requests produced one KeyError incident with count 20 at `app.py:27`. Release matching selected the Python snapshot. Gemini proposed `profile.get("email")` on the first attempt. Static checks passed. The patch was never applied or executed.
 
----
+### Node and browser SDKs
 
-## Feature 4 — Dependency Vulnerability Audit (OSV.dev)
-✅ Completed.
+The [Node SDK](sdk-node/src/index.ts) captures process and Express errors. The [browser SDK](sdk-node/src/browser.ts) handles window errors and rejected promises, parses common browser stack formats, limits payloads and flushes queued events on page hide. Both use the [shared scrubber](sdk-node/src/scrub.ts) and [payload limits](sdk-node/src/payload.ts). Both upload CLIs exclude nested build and dependency directories.
 
-**Implementation:**
-- `backend/app/models/vuln_audit.py` — `VulnAudit` + `Vulnerability` SQLAlchemy models (separate from Feature 5 scans/findings)
-- `backend/alembic/versions/005_vuln_audits.py` — migration adding `vuln_audits` + `vulnerabilities` tables
-- `backend/app/core/osv.py` — async `batch_query()` using `httpx.AsyncClient`; chunks deps into batches of 100; extracts severity from `database_specific.severity` and `ecosystem_specific.severity`; extracts `fixed_version` from `affected[].ranges[].events`
-- `backend/app/schemas/vuln_audit.py` — `VulnAuditOut`, `VulnerabilityOut` Pydantic schemas
-- `backend/app/api/routers/vuln_audit.py` — 3 endpoints:
-  - `POST /projects/{id}/vuln-audits` — triggers scan of latest snapshot's deps, keeps max 5 audits per project
-  - `GET /projects/{id}/vuln-audits/latest` — returns latest audit with vulns
-  - `GET /projects/{id}/vulnerabilities?severity=HIGH` — flat list with optional severity filter
-- `backend/app/main.py` — router registered
-- `frontend/src/lib/api.ts` — `VulnAuditOut`, `VulnerabilityOut` interfaces; `runVulnAudit`, `getLatestVulnAudit` added to `projectApi`
-- `frontend/src/pages/DashboardPage.tsx` — "Security" tab with color-coded severity badges (CRITICAL=red, HIGH=orange, MEDIUM=yellow, LOW=blue), advisory links to osv.dev, "Run Audit" button
-- `backend/tests/test_vuln_audit.py` — 6 integration tests (success, GET latest, ownership 403, no-snapshot 404, no-audit 404, severity filter)
+The [demo server](demo-app/server.js) now starts correctly and deliberately triggers a real ReferenceError. The [demo page](demo-app/public/index.html) requests anonymous CORS for both CDN React scripts. Without it Chrome exposed only `Script error.` to the SDK for the handler failure. [Regression tests](demo-app/server.test.js) cover the route and script attributes.
 
----
+## Feature 3 — Snapshots, structure and libraries
 
-## Feature 5 — Static Code Analysis (JS/TS only so far)
-✅ Completed.
+- Run `npx triage push --release BUILD_ID` with the same unique identifier as the SDK's `release`. The [CLI](sdk-node/bin/triage.js) reads ignore rules, creates a ZIP and uploads it with an optional release of up to 100 characters.
+- [Snapshot ingestion](backend/app/api/routers/snapshots.py) checks archive paths and limits uploads to 20 MiB compressed, 100 MiB uncompressed and 5,000 files. The server rebuilds new archives from allowed entries before hashing and storing them. Existing ZIPs were left unchanged.
+- The three newest snapshots are retained. Pruning preserves shared archives still referenced by retained snapshots. Owners can list snapshots and archive availability, view the latest tree and inspect dependencies.
+- The [manifest parser](backend/app/core/manifest_parser.py) prefers usable npm lockfiles in the same directory, handles nested installations and preserves distinct versions. Python requirements with extras retain exact pins. Ranges are not treated as installed versions.
 
-**Implementation Status:**
-- Node analyzer (`backend/analyzer/analyze.mjs`, Babel 8 parser) reports, each with file, line, column, severity, rule, message and a code snippet:
-  - JS/TS/JSX/TSX syntax errors (`.js .jsx .mjs .cjs .ts .tsx .mts .cts`)
-  - JSON parse errors
-  - `no-undef` (warning) and `no-unreachable` (warning)
-  It parses only and never executes project code. Lint is skipped for files that have syntax errors. ✅
-- `scans` and `findings` models plus migration `004_scans_findings.py` (applies and rolls back cleanly) ✅
-- `app/core/analyzer_runner.py`: safe extraction of analyzable files from the snapshot zip (zip-slip, size caps) into a temp dir, then a 60s-timeout subprocess ✅
-- Endpoints: `POST /projects/{id}/scans`, `GET /projects/{id}/scans/latest`, `GET /projects/{id}/findings?severity=&type=` (owner-verified; keeps the last 5 scans) ✅
-- Tests in `backend/tests/test_scans.py` (nested folders, syntax/JSON/lint findings, filters, ownership). Full backend suite: 13 passed ✅
-- Dashboard "Code Analysis" (`findings`) tab with Run Scan button, finding metrics, severity and type filters, file location badges, and syntax-highlighted code snippet cards ✅
-- `api.ts` scan calls: `runScan`, `getLatestScan`, `listFindings` ✅
+## Feature 4 — Dependency vulnerability audit
 
----
+The [OSV client](backend/app/core/osv.py) batches exact npm and PyPI versions in groups of 100. It follows per-query pagination up to 20 pages, deduplicates advisory IDs and fetches full records with up to eight concurrent requests. Batch results alone lacked the severity and fix data needed by the dashboard.
 
-## Browser SDK (entry in `sdk-node`)
-⚠️ Implemented and unit-tested; not yet verified in a real browser.
+- CVSS v2, v3 and v4 scores and advisory labels inform severity. Missing severity displays as `UNKNOWN`.
+- Fix suggestions match the affected package, ecosystem and installed version range. Missing evidence leaves the fixed version unset.
+- Skipped pins, interrupted queries, unavailable details and unknown severities produce explicit coverage warnings. Partial results retain available findings.
+- The [audit routes](backend/app/api/routers/vuln_audit.py) start audits, return the latest result and filter vulnerabilities by severity. The Security tab links to advisories and distinguishes incomplete results from clean scans. [Offline tests](backend/tests/test_osv_offline.py) cover API response shapes, ranges, pagination and failure handling.
 
-- `@triage/sdk/browser` (`src/browser.ts`): hooks `window` `error` and `unhandledrejection`, parses Chrome/Firefox/Safari stacks, scrubs PII, dedupes (1s window), flushes on page hide, truncates to the server's limits, caps 50 events per page ✅
-- IIFE bundle `dist/triage-browser.global.js` (esbuild, exposes `window.Triage`); `npm run build` produces it ✅
-- Scrubber shared with the Node entry (`src/scrub.ts`) ✅
-- `test-browser.js` (stubbed DOM) passes alongside `test.js` ✅
-- Demo React counter in `demo-app/public/` (error boundary, server and browser crash buttons, JSX compiled by `sucrase` so line numbers stay exact) ✅
-- Real-browser end-to-end run (demo page to backend to dashboard) ❌ not done
-- Per-key allowed-origin limits for browser API keys ❌ (a browser API key is public)
+## Feature 5 — Static code analysis
 
----
+The [Babel analyzer](backend/analyzer/analyze.mjs) parses JS, TS, JSX, TSX and supported JSON files without running uploaded code. It reports syntax errors, undefined names and unreachable code with source locations and snippets. The [runner](backend/app/core/analyzer_runner.py) uses a temporary directory, extraction limits and a subprocess timeout.
 
-## Frontend hardening
-✅ Done:
-- Logout clears the axios token; token refresh is single-flight; refresh errors without a request config are handled
-- Login and signup redirect signed-in users to the dashboard
-- Project switching aborts in-flight requests and clears the previous project's data
-- Incidents: "Load more" pagination (`20+` badge), polling only on the Incidents tab and while the browser tab is visible, visible "updates paused" state when polling fails
-- Scrollable tab bar, tab badge padding fixed, modal animations defined, "Quick Setup" only on the API Keys tab, Vite template leftovers removed, page title and Inter font set
+The Code Analysis tab supports scans, filters and finding details. Analyzer output now reports truncation so repair checks can distinguish incomplete coverage from a pass. Python syntax checks are available for repairs only.
 
----
+## Feature 6 — Scan orchestration and scoring
 
-## Feature 6 — Run Scan Orchestration (SSE & Unified Scoring)
-✅ Completed.
+[Orchestration](backend/app/core/orchestrator.py) runs dependency and static checks concurrently. The dashboard tracks progress through server-sent events. The API exposes `/orchestration/run`, `/orchestration/latest` and `/orchestration/history` under the project.
 
-**Implementation:**
-- `backend/app/models/orchestrated_scan.py` & migration `006_orchestrated_scans.py` — `orchestrated_scans` table linking `vuln_audit_id`, `scan_id`, `health_score`, `current_stage`, and `total_findings`.
-- `backend/app/core/orchestrator.py` — async orchestration pipeline running OSV dependency audit and static AST analysis concurrently via `asyncio.gather`, computing a 0–100 health score, and yielding SSE events (`stage_start`, `stage_complete`, `scan_complete`).
-- `backend/app/api/routers/orchestration.py` — `POST /projects/{id}/orchestration/run` (SSE `text/event-stream`), `GET /projects/{id}/orchestration/latest`, `GET /projects/{id}/orchestration/history`.
-- `frontend/src/lib/api.ts` & `frontend/src/pages/DashboardPage.tsx` — Unified **Diagnostic Health Overview** banner with **Run Full Scan** button, live 4-stage SSE progress stepper, and color-coded Health Score badge.
-- `backend/tests/test_orchestration.py` — tests for health score bounds, SSE event stream, history/latest endpoints, and ownership checks.
+Previously a failed stage could produce a perfect score. The combined score is now withheld for partial or failed runs. The dashboard shows a score only for a completed run with a numeric result.
 
----
+## Feature 7 — Runtime correlation and source selection
 
-## Feature 7 — Runtime Correlation & Context Slicing
-✅ Completed.
+| Situation | Behavior |
+| --- | --- |
+| Static finding | Use the snapshot recorded on the original scan. Never substitute the latest upload. |
+| One retained snapshot matches the incident release | Select it automatically within the same project. |
+| Missing release, multiple matches or legacy incident | Let the owner choose a retained snapshot. |
+| Missing archive or unresolved selection | Block repair until a suitable snapshot is available. An invalid or foreign selection returns 404. |
 
-**Implementation:**
-- `backend/analyzer/slice_context.mjs` — Babel AST context slicer returning enclosing function/route symbol, line bounds, and top-level imports.
-- `backend/app/core/context_slicer.py` — runtime path/URL normalizer & suffix matcher (`match_snapshot_path`), safe single-file zip reader (`read_file_from_snapshot`), and AST/Python context slicer (`slice_code_context`).
-- `backend/app/schemas/ingest.py` & `backend/app/api/routers/projects.py` — `GET /projects/{id}/incidents/{incident_id}/context` returning `IncidentContextOut` with AST-sliced code, imports, stack trace, and correlated static `Finding`s.
-- `frontend/src/lib/api.ts` & `frontend/src/pages/DashboardPage.tsx` — clickable rows in **Runtime Incidents** opening an **Incident Context & AST Slice** modal showing the sliced code, enclosing symbol, imports, stack trace, and correlated static findings.
-- `backend/tests/test_context_slicer.py` — unit and integration tests for path matching, JS/Python AST slicing, static finding correlation, and tenant scoping.
+The [incident context route](backend/app/api/routers/projects.py) and [repair route](backend/app/api/routers/repair.py) accept a manual `snapshot_id`. Context, nearby findings, retrieved documents and the repair use the same source version. Dashboard history is filtered to the selected snapshot.
 
----
+[Source matching](backend/app/core/context_slicer.py) normalizes paths, rejects ambiguous basename matches and preserves leading dots so hidden files cannot alias visible files. Babel locates enclosing JavaScript functions and routes. Python context uses indentation heuristics. [Regression tests](backend/tests/test_snapshot_release.py) cover release grouping, manual selection, unavailable archives and hidden files.
 
-## Feature 8 — RAG (pgvector Embeddings for Doc & Convention Grounding)
-✅ Completed.
+## Feature 8 — Custom retrieval and embeddings
 
-**Implementation:**
-- `backend/app/models/doc_chunk.py` & migration `007_doc_chunks.py` — `doc_chunks` table with `pgvector` `Vector(768)` column (`CREATE EXTENSION IF NOT EXISTS vector`).
-- `backend/app/core/rag.py` — from-scratch RAG pipeline: `extract_doc_files()`, `split_text()`, `embed_texts()` (Gemini `text-embedding-004`), `index_snapshot_docs()`, `get_rag_status()`, and `retrieve_relevant_docs()` (cosine distance search).
-- `backend/app/api/routers/rag.py` & `backend/app/schemas/rag.py` — `POST /projects/{id}/rag/index`, `GET /projects/{id}/rag/status`, and `GET /projects/{id}/rag/search?q=...&k=5`.
-- `backend/app/api/routers/projects.py` & `backend/app/schemas/ingest.py` — `GET /projects/{id}/incidents/{incident_id}/context` automatically attaches `related_docs` when docs are indexed and `GEMINI_API_KEY` is configured.
-- `frontend/src/lib/api.ts` & `frontend/src/pages/DashboardPage.tsx` — **Index Docs (RAG)** button, chunk count badge, and **Semantic Doc Search** in the **Structure** tab, plus **Related Project Docs** in the **Incident Context** modal.
-- `backend/tests/test_rag.py` — tests for chunking, doc extraction, indexing, status, and cosine similarity ranking.
+[Retrieval](backend/app/core/rag.py) keeps document extraction, overlapping chunks and pgvector cosine search in the application. Only paths in the snapshot tree qualify for indexing. Incident and repair retrieval filter by project, embedding model and selected snapshot.
 
----
+Both providers return 768-dimensional vectors on request. Different models still use different vector spaces. Changing the embedding model rebuilds the latest snapshot's index when available. A failed reindex rolls back the settings and index together. Changing only the chat model leaves the index intact.
 
-## Feature 9 — AI Repair Loop, Sandbox Verification & Diff Output
-✅ Completed.
+The Structure tab offers indexing, status and semantic search. Existing projects with older embeddings should run **Index Docs** once. Older snapshots without matching indexed documents receive no unrelated context.
 
-**Implementation:**
-- `backend/app/models/fix_attempt.py` & migrations `008_fix_attempts.py`, `009_fix_attempts_finding.py` — `fix_attempts` table storing `status` (`verified`/`failed`), `attempts` (1–3), `root_cause`, `patched_file`, `diff`, and `verification_logs` for both `incident_id` and `finding_id`.
-- `backend/app/core/repair.py` — shared `_execute_repair_loop()` used by `run_repair_loop()` (runtime incidents) and `run_finding_repair_loop()` (static findings): combines Feature 7 (`slice_code_context`), Feature 8 (`retrieve_relevant_docs`), Gemini `gemini-2.5-flash` structured JSON repair generation (with exponential backoff retries), and isolated tempdir verification (`analyze.mjs` for JS/TS, `py_compile` for Python) with up to 3 retries and unified diff output (`difflib.unified_diff`).
-- `backend/app/api/routers/repair.py` & `backend/app/schemas/repair.py` — `POST/GET /projects/{id}/incidents/{incident_id}/repair(s)` and `POST/GET /projects/{id}/findings/{finding_id}/repair(s)`.
-- `frontend/src/lib/api.ts` & `frontend/src/pages/DashboardPage.tsx` — **Generate AI Fix** button, `verified`/`failed` badge, **Replace lines X–Y** badge, **Root Cause**, **Copy Clean Code**, **Copy Diff**, and verification logs in both the **Incident Context** modal and **Code Analysis** tab.
-- `backend/tests/test_repair.py` — tests for retry-on-verification-failure, unified diff generation, repair history, and ownership checks.
+## Feature 9 — AI settings, repair and diff review
 
----
+### Model and credential management
 
-## Feature 10
-❌ Not started. Defined in `memory.md`.
+| Provider | Chat model | Embedding model |
+| --- | --- | --- |
+| Gemini | `gemini-3.5-flash-lite` | `gemini-embedding-2` |
+| OpenAI | `gpt-4.1-mini` | `text-embedding-3-small` |
 
----
+The [AI settings panel](frontend/src/pages/AiPanel.tsx) lets owners choose chat and embedding models independently. It explains which code, documents and queries go to each provider and that usage may incur charges.
+
+- [Project settings](backend/app/api/routers/ai.py) support saving, replacing, testing and deleting provider keys. A test makes one model metadata request. It checks access only. Generation quota can still be exhausted.
+- [Provider code](backend/app/core/llm.py) confines LangChain to the chat adapter. Fernet encrypts project credentials with a key held outside PostgreSQL. Responses expose availability flags only. Deletion restores the optional server default.
+- Gemini requests no longer put keys in query strings. Provider failures use safe messages and repair history hides legacy provider errors. Previously stored logs and backups were not audited for historical exposure.
+
+### Repair workflow
+
+1. Resolve the source snapshot and target line. Gather the enclosing code and relevant documents.
+2. [LangGraph](backend/app/core/repair.py) coordinates up to three patch attempts. Pydantic validates the explanation and complete patched file. Invalid structured output gets one retry per generation.
+3. Reject unchanged patches and edits outside the enclosing source range. Without an enclosing symbol, restrict changes to the target line. Missing or invalid locations stop generation.
+4. Compare original and patched analyzer findings, accounting for shifted lines. Unrelated findings on unchanged lines no longer force edits. New findings, syntax errors and an unresolved targeted finding block a pass. Python uses compilation for syntax checks.
+5. Store the attempt, source reference, explanation and check result. Reviewable patches include a unified diff with the original trailing newline convention.
+
+| Result | Dashboard meaning |
+| --- | --- |
+| `static_passed` | Supported static checks passed. Runtime behavior remains untested. |
+| `unverified` | The checker was unavailable, skipped the file or returned incomplete results. Legacy `verified` records are also displayed as unverified. |
+| `failed` | Generation, scope or validation failed. |
+
+The [diff helper](frontend/src/lib/replacement.ts) offers line replacement only for a single valid replacement section. Multi-section patches use the full diff so separate edits cannot be pasted into one range.
+
+## Feature 10 — Hardening and migrations
+
+Core hardening is in place. Production readiness remains open. The [migration directory](backend/alembic/versions) contains the schema history through revision 013.
+
+| Revision | Change |
+| --- | --- |
+| 001–003 | Users, projects, API keys, pgvector, incident aggregation, snapshots and dependencies |
+| 004–006 | Static scans, findings, vulnerability audits and orchestration |
+| 007–009 | Document vectors and repair attempts for incidents and findings |
+| 010 | Record the embedding model on each document chunk |
+| 011 | Store snapshot releases and flag incidents grouped by release |
+| 012 | Store project model selections and encrypted provider credentials |
+| 013 | Separate upload and telemetry permissions. Existing keys default to telemetry. |
+
+### Request safeguards
+
+- Use `TRIAGE_API_KEY` for SDK telemetry and `TRIAGE_UPLOAD_KEY` for private CLI uploads. See [setup](README.md#sdk-keys-and-snapshot-uploads).
+- [Request middleware](backend/app/core/request_guard.py) checks declared and streamed sizes. The snapshot request budget includes 64 KiB for multipart overhead above the 20 MiB file limit.
+- Browser telemetry uses credential-free CORS. Only trusted dashboard origins can make browser authentication requests.
+- A shared limit of 300 requests per minute per client IP runs before database key checks on ingest, validation and upload. The existing 100-per-minute ingest limit per valid key remains.
+- Registration uses a PostgreSQL conflict check to return HTTP 400 for duplicate emails even under concurrent requests. Tests store uploads in temporary directories.
 
 ## Known Issues / Tech Debt
 
-Resolved:
+### Previously resolved
 
 | Issue | Priority | Status |
 |-------|----------|--------|
@@ -237,31 +172,26 @@ Resolved:
 | User and Project scoping | High | Resolved |
 | Dashboard UI & Token Security in memory | High | Resolved |
 | `triage` (unrelated public npm package) in `demo-app` | Medium | Resolved |
-| Identical re-pushes shared one `{sha}.zip`; pruning deleted the newest snapshot's archive | High | Resolved (prune skips paths kept snapshots use) |
+| Identical re-pushes shared one `{sha}.zip`. Pruning deleted the newest snapshot's archive | High | Resolved (prune skips paths kept snapshots use) |
 | Copy button threw on non-secure origins | Low | Resolved (`execCommand` fallback) |
-| Vite HMR in Docker on Windows | Low | Resolved, untested (`CHOKIDAR_USEPOLLING=true` enables `usePolling`) |
-| Frontend lint warnings (`set-state-in-effect`, `only-export-components`) | Low | Resolved (loading flags set in the render-time reset; `useAuth` split into `context/useAuth.ts`; one targeted `oxlint-disable-next-line` on the fetch effect) |
+| Frontend lint warnings (`set-state-in-effect`, `only-export-components`) | Low | Resolved (loading flags set in the render-time reset. `useAuth` split into `context/useAuth.ts`. One targeted `oxlint-disable-next-line` on the fetch effect) |
 | `.gitignore` missing `.env.*`, `backend/storage/`, `*.db` | High | Resolved (`.env.example` still tracked) |
 
-Open (found in the latest code review, not yet fixed):
+### Open issues
 
 | Area | Issue | Priority |
 |------|-------|----------|
-| Backend / snapshots | Secret filtering only hides files from the tree; the raw uploaded zip, including `.env`/`.pem` files from a non-standard client, is still written to `storage/` | High |
-| Backend / snapshots | Multipart body is fully buffered before the 20MB check; there is no HTTP-level size limit on `/snapshots` | Medium |
-| Backend / snapshots | Dependency `version` is `String(100)` and `source_file` `String(300)`; a long git URL version or deep path makes the upload fail with a 500 | Medium |
+| SDK / permissions | Browser telemetry keys can still submit false events. Origin settings apply globally. | Medium |
+| Backend / ingest | Rate limits are per process. Multiple workers need a shared store and trusted proxy configuration. | Medium |
+| Backend / snapshots | Filename filtering cannot detect credentials embedded in source files. | Medium |
+| Backend / snapshots | Long package names, pinned versions or deep manifest paths can exceed database column lengths. | Medium |
 | Backend / snapshots | Deleting a project leaves its archive files in `storage/{project_id}/` | Medium |
-| Backend / CORS | `localhost:3000` was added with `allow_credentials=True`; any app on that origin can call `/auth/refresh` with the refresh cookie. `/ingest` needs a separate no-credentials CORS policy | Medium |
-| Backend / auth | Registration with an existing email races to a 500 (IntegrityError); emails are not lowercased; no server-side password length rule; login returns early for unknown users (timing leak); refresh tokens cannot be revoked and are not rotated | Medium |
+| Backend / auth | Emails are not lowercased. No server-side password length rule. Login returns early for unknown users (timing leak). Refresh tokens cannot be revoked and are not rotated | Medium |
 | Backend / auth | Argon2 hashing runs on the event loop and blocks other requests | Low |
-| Backend / ingest | Rate limiting runs after the DB key lookup, so requests with random invalid keys are never limited; the limiter is in-memory per process | Medium |
-| Backend / ingest | `Content-Length: abc` raises a 500 in the payload-size middleware; the chunked-body path buffers the whole body | Low |
-| Backend / ingest | Upsert never updates `environment` or `release`; fingerprint ignores both, so staging and production merge | Low |
+| Backend / ingest | The fingerprint includes release but omits environment. Identical failures on the same release can still merge across staging and production. | Low |
 | Backend / fingerprint | The ID-stripping regex also rewrites ordinary words made only of letters a-f (for example "facade" and "decade" collapse to the same fingerprint) | Low |
-| Backend / manifests | `requirements.txt` lines with extras (`uvicorn[standard]==0.54.0`) lose their pinned version; nested duplicate packages in `package-lock.json` collapse to one row; `package.json` ranges are shown as exact versions in the UI | Medium |
-| Backend / analyzer | False positives: decorators and Flow-annotated files are reported as syntax errors; an exported TypeScript `enum` is reported as `no-undef` | Medium |
-| Backend / db | `echo=True` logs every SQL statement and its parameters; deleting a project loads all child rows through the ORM cascade | Low |
-| SDK / Node | Payloads are not truncated to server limits (message 2000, stack 16000), so long errors are rejected with a 422 and dropped silently; queued errors are lost on exit | Medium |
-| SDK / CLI | Hard excludes are anchored to the project root: nested `node_modules`, `dist` and `build` folders in monorepos are still archived | Medium |
-| Infra | Dev-only containers (`--reload`, Vite dev server) and `SECRET_KEY` in `docker-compose.yml`. `backend/triage.db` and `backend/storage/` were untracked from git (files still on disk; `backend/triage.db` can be deleted) | Medium |
-| Housekeeping | `memory.md` is listed in `.gitignore` but referenced as documentation; `README.md` is empty | Low |
+| Backend / analyzer | Decorators and Flow-annotated files are reported as syntax errors. An exported TypeScript `enum` is reported as `no-undef` | Medium |
+| Backend / db | Deleting a project loads all child rows through the ORM cascade | Low |
+| SDK / Node | Queued errors are lost on exit | Medium |
+| Infra | Containers run Uvicorn with `--reload` and the Vite development server. | Medium |
+| Infra | Vite polling is configured via `CHOKIDAR_USEPOLLING=true`. Windows hot reload still needs verification. | Low |
