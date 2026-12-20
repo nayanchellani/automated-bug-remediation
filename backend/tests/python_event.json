@@ -1,0 +1,24 @@
+{
+  "name": "KeyError",
+  "message": "'email'",
+  "stack": "KeyError: 'email'\n  File \"app.py\", line 4, in missing_key\n  File \"<stdin>\", line 8, in <module>",
+  "frames": [
+    {
+      "file": "app.py",
+      "line": 4,
+      "function": "missing_key",
+      "in_app": true
+    },
+    {
+      "file": "<stdin>",
+      "line": 8,
+      "function": "<module>",
+      "in_app": false
+    }
+  ],
+  "route": "/key",
+  "method": "GET",
+  "environment": "demo",
+  "release": "python-demo-1",
+  "count": 1
+}
