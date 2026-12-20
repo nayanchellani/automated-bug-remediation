@@ -1,27 +1,43 @@
 # Triage Engine
 
-AI-assisted bug triage, vulnerability auditing, static analysis, and automated code remediation platform.
+Triage Engine connects runtime errors to the source version that produced them. It groups repeated failures, audits dependencies, scans source files and proposes a patch for a developer to review.
 
-## Architecture
-- **Backend**: FastAPI (Python 3.12, async SQLAlchemy 2, Alembic, `pgvector`, `httpx`)
-- **Database**: PostgreSQL 16 + `pgvector`
-- **Frontend**: React, Vite, TypeScript, Tailwind CSS
-- **SDK & CLI**: `@triage/sdk` (`sdk-node/`) — Node/Express middleware, browser error capture, and `npx triage push`
-- **Static Analyzer**: Babel 8 AST parser & context slicer (`backend/analyzer/`)
+**Verification is static only.** Triage never runs, applies or deploys a generated patch. Review the diff and run regression tests before merging.
 
-## Features
-1. **Auth & User Projects**: Argon2 password hashing, JWT access tokens + `httpOnly` refresh cookies.
-2. **API Keys & Error Ingestion**: `tk_live_...` keys (SHA-256 hashed), `/ingest/error` with stack-trace fingerprinting and rate limiting.
-3. **Snapshot Upload & Manifests**: `npx triage push` archives project files, builds a file tree, and parses `package.json` / `requirements.txt`.
-4. **Dependency audits** query pinned npm and PyPI versions, follow [OSV batch pagination](https://google.github.io/osv.dev/post-v1-querybatch/) and load [advisories](https://google.github.io/osv.dev/get-v1-vulns/) for severity and applicable fixes. Partial audits report missing information and suppress the combined score.
-5. **Static analysis** uses Babel to parse JS/TS/JSON without executing uploaded code. The dashboard streams scan progress over SSE.
-6. **Snapshot selection** binds findings to their scan. Set the same unique build ID in the SDK's `release` and `npx triage push --release BUILD_ID`. Incidents auto-match a unique release. Missing, ambiguous or legacy release data requires manual selection. Only the three most recent uploads are retained.
-7. **RAG** uses custom document loading, chunking and pgvector retrieval. Changing the embedding model reindexes the latest snapshot transactionally. Changing chat models leaves the index intact. Repairs never use another snapshot's chunks.
-8. **AI repair** uses a LangGraph generate/check loop with up to three patch attempts. The provider adapter validates structured output with Pydantic and retries malformed output once per generation. The UI distinguishes static checks passed, failed and unverified results. No generated code is executed. Review the diff and run your own tests.
+[Architecture and code walkthroughs (PDF)](docs/architecture/Triage-Engine.pdf) · [Interactive guide](docs/architecture/index.html) · [Python SDK](sdk-python/README.md) · [Progress and known issues](progress.md)
+
+![An SDK event and a CLI snapshot meet at release matching. Project documents inform an AI patch, followed by static checks and human review.](docs/architecture/flows/overview.png)
+
+## How the system fits together
+
+The **SDK** reports an exception. The **CLI** uploads the matching source ZIP. Those requests can arrive in either order. A unique release ID links them within the same project. The dashboard lets the owner inspect the evidence and request a fix. A static finding can also start a repair using its original scan snapshot.
+
+- The React, TypeScript and Vite dashboard calls FastAPI. The Python 3.12 API uses async SQLAlchemy, Alembic and PostgreSQL 16 with pgvector.
+- PostgreSQL stores incidents, snapshot metadata, scan results, document vectors and repair history. Filtered archives live in `backend/storage/`. Preserve both stores when backing up a project.
+- A local Node subprocess runs Babel for static analysis. The dependency audit sends pinned package information to OSV. Optional AI features use Gemini or OpenAI.
+
+## Features and code map
+
+Each row links to an implementation entry point. In the [39-page PDF](docs/architecture/Triage-Engine.pdf), each feature flow is followed by a code walkthrough with original line numbers and a worked example. To use the interactive controls, open `docs/architecture/index.html` in a browser from the checkout.
+
+| Feature | What the code does | PDF pages |
+| --- | --- | --- |
+| 1. [Authentication and project ownership](backend/app/services/user_service.py) | Hashes passwords with Argon2. Creates the user and default project atomically. [Owner checks](backend/app/api/deps.py) restrict access. The [client](frontend/src/lib/api.ts) shares refresh requests when access tokens expire. | 3–4 |
+| 2. [Error capture and incident grouping](backend/app/api/routers/ingest.py) | Uses the first application frame or a normalized message, adds the release to the fingerprint and increments the incident count with a PostgreSQL upsert. | 5–6 |
+| 3. [Snapshots and dependency inventory](backend/app/api/routers/snapshots.py) | Validates and rebuilds ZIPs, retains three snapshots and [parses manifests](backend/app/core/manifest_parser.py). A usable npm lockfile wins in its own directory. | 7–8 |
+| 4. [Dependency vulnerability audits](backend/app/core/osv.py) | Queries exact npm and PyPI versions, follows [OSV batch pagination](https://google.github.io/osv.dev/post-v1-querybatch/) and loads [advisory details](https://google.github.io/osv.dev/get-v1-vulns/) for severity and affected version ranges. | 9–10 |
+| 5. [Static code analysis](backend/analyzer/analyze.mjs) | Parses JS, JSX, TS, TSX and JSON. Checks syntax and selected rules such as undefined names and unreachable code. | 11–12 |
+| 6. [Scan orchestration and scoring](backend/app/core/orchestrator.py) | Runs the audit and analyzer concurrently on one snapshot. Streams progress through server-sent events. Withholds the score when a stage fails or coverage is partial. | 13–14 |
+| 7. [Incident and source correlation](backend/app/core/context_slicer.py) | Resolves a release or manual snapshot selection, matches the frame path and extracts the enclosing code. A static finding stays bound to its scan. | 15–16 |
+| 8. [Document retrieval and embeddings](backend/app/core/rag.py) | Splits documents into overlapping chunks, stores 768-dimensional embeddings and ranks passages by cosine distance. Repair retrieval filters by project, model and selected snapshot. | 17–22 |
+| 9. [AI repair and verification](backend/app/core/repair.py) | LangGraph coordinates up to three generation rounds. The [provider adapter](backend/app/core/llm.py) validates structured output and retries malformed responses once per round. The checker restricts edits before saving the result. | 23–28 |
+| 10. [Security, deployment and migrations](backend/app/core/request_guard.py) | Separates key permissions, limits requests by size and IP, and restricts credentialed origins. [Configuration](backend/app/core/config.py) separates application and test databases. [Alembic](backend/alembic/versions) manages schema upgrades. | 29–34 |
+
+Pages 35–39 cover limitations, a five-minute demo, interview questions, database relationships and the repair API.
 
 ## Local setup
 
-For a new checkout, use PowerShell at the repository root with Docker Desktop running. Create the following files once. Preserve existing keys on upgrades.
+For a new checkout, use PowerShell at the repository root with Docker Desktop running. Create the following files once. Preserve existing keys on upgrades. The demo apps run outside Docker.
 
 - Copy [the database example](.env.example) to `.env` at the repository root. Give the development and disposable test databases different random passwords. The backend builds its connection URL from the development settings. The PostgreSQL ports are published only on localhost.
 - Copy [the backend example](backend/.env.example) to `backend/.env`. Give `SECRET_KEY` an independent random value. A Python environment can generate each of the three secrets separately with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Changing the signing secret ends existing sessions.
@@ -33,7 +49,7 @@ For an existing PostgreSQL volume, keep the current role and database names. [Po
 docker compose up -d --build
 ```
 
-The API runs Alembic migrations on startup. Visit [the dashboard](http://localhost:5173) or [API docs](http://localhost:8000/docs). This Compose file uses local development defaults. Keep the service private.
+The API runs Alembic migrations on startup. Check [API health](http://localhost:8000/health) for `{"status":"ok"}`. Visit [the dashboard](http://localhost:5173) or [API docs](http://localhost:8000/docs). This Compose file uses local development defaults. Keep the service private.
 
 ## SDK keys and snapshot uploads
 
@@ -41,15 +57,67 @@ In **API Keys & Telemetry**, create two keys for the same project. Migration 013
 
 - Set `TRIAGE_API_KEY` in the reporting app. Browser code exposes this key to visitors. It can report errors and validate the project.
 - Set `TRIAGE_UPLOAD_KEY` only in the terminal or CI job that pushes snapshots. Both CLIs require this separate key. The Node CLI also supports a local `.env` file. Never embed an upload key in frontend code.
-- Use the same unique release for the app and the upload. For Node, run `npx triage push --release BUILD_ID` from the project root. For Python, follow the [SDK and FastAPI demo instructions](sdk-python/README.md).
+- Use the same unique release for the app and the upload. For Node, run `npx triage push --release BUILD_ID` from a project with `@triage/sdk` installed locally. The demo below calls the bundled CLI directly. For Python, follow the [SDK and FastAPI demo instructions](sdk-python/README.md).
 - Set `CORS_ORIGINS` in the backend for trusted dashboard origins only. Set `INGEST_ORIGINS` for browser telemetry. The defaults are `http://localhost:5173` and `http://localhost:3000` respectively. Separate multiple origins with commas.
+
+## Capture your first error
+
+Choose a demo for your preferred stack. Run the application separately from the four Compose services.
+
+| Application | Integration | Demo |
+| --- | --- | --- |
+| Node.js, Express and browser | [Node middleware](sdk-node/src/index.ts) and [browser hooks](sdk-node/src/browser.ts) | [Express and React](demo-app/server.js) |
+| FastAPI or Starlette | [ASGI middleware](sdk-python/src/triage/integrations/asgi.py) | [FastAPI setup](sdk-python/README.md#local-demo) |
+| Flask | [Application-scoped signal receiver](sdk-python/src/triage/integrations/flask.py) | [Flask setup](sdk-python/README.md#flask) |
+| Django | [Request exception signal](sdk-python/src/triage/integrations/django.py) | [Django setup](sdk-python/README.md#django) |
+
+The Python SDK requires Python 3.10 or newer and has no required third-party runtime dependencies. Install it from this checkout with `python -m pip install ./sdk-python`. Use `triage.capture_exception(error)` for errors that the application handles itself.
+
+### Express and browser walkthrough
+
+Use PowerShell 7 at the repository root with Node.js 22 and npm installed. Create the two project keys above first. Review the demo directory before uploading. The `npm ci` commands replace installed dependencies in `sdk-node` and `demo-app` using their lockfiles. The remaining commands build the local SDK and upload the demo under its configured release, `v1.0.0`.
+
+```powershell
+npm ci --prefix sdk-node
+npm run build --prefix sdk-node
+npm ci --prefix demo-app
+Push-Location demo-app
+try {
+    $env:TRIAGE_UPLOAD_KEY = Read-Host 'Private upload key' -MaskInput
+    node ../sdk-node/bin/triage.js push --release v1.0.0
+    if ($LASTEXITCODE -ne 0) { throw 'Snapshot upload failed' }
+    Remove-Item Env:TRIAGE_UPLOAD_KEY
+    $env:TRIAGE_API_KEY = Read-Host 'Telemetry key' -MaskInput
+    npm start
+} finally {
+    Remove-Item Env:TRIAGE_UPLOAD_KEY, Env:TRIAGE_API_KEY -ErrorAction SilentlyContinue
+    Pop-Location
+}
+```
+
+1. Open the [demo](http://localhost:3000) or trigger the [intentional server exception](http://localhost:3000/crash-reference-error). The failure is expected.
+2. Open **Runtime Incidents** in the same dashboard project. Verify the release, file and source line. If you uploaded the same release twice, choose the correct snapshot manually.
+3. Optionally run **Run Full Scan** or use **Index Docs** in **Structure**. Indexing needs an embedding credential. Runtime reporting works without an AI key.
+4. Configure the chat provider in **AI settings**. Select **Generate AI Fix**, inspect the saved diff and test the behavior in your own environment.
+
+| Repair status | What to do |
+| --- | --- |
+| `static_passed` | Review the change and run tests. Python compilation checks syntax only. JS-family verification compares diagnostics before and after the edit. |
+| `unverified` | The checker did not establish a result. Check file support, size limits and analyzer availability before relying on the diff. |
+| `failed` | Read the error and verification details. Check the snapshot, provider access or rejected edits before trying again. |
 
 ## AI settings and privacy
 
-Select a chat model and an embedding model independently in the project dashboard. Available pairs are Gemini 3.5 Flash Lite or GPT-4.1 mini for chat, and Gemini Embedding 2 or text-embedding-3-small for embeddings. Both embedding clients explicitly request 768 dimensions. Existing older-model chunks are ignored. Run **Index Docs** once after upgrading an existing project to refresh them.
+Select a chat model and an embedding model independently in the project dashboard. Choose `gemini-3.5-flash-lite` or `gpt-4.1-mini` for chat and `gemini-embedding-2` or `text-embedding-3-small` for embeddings. Both embedding clients explicitly request 768 dimensions. Changing the chat model leaves the index intact. Changing the embedding model rebuilds the latest snapshot’s document index if a snapshot exists. A provider failure rolls back the model selection and index together. Only one set of document chunks is kept per project. Run **Index Docs** once after upgrading an existing project to refresh them.
 
 Enter each provider key in AI settings, test it with a model metadata request, and delete it when no longer needed. Project keys are encrypted with Fernet. Deleting a project key restores the optional server default for that provider. Key checks establish model visibility only. Generation and embedding quotas may differ.
 
 Code, evidence and relevant documentation go to the selected chat provider. Documents and search queries, including automatic incident context queries, go to the embedding provider. Usage can incur charges. If an older deployment stored provider errors containing credentials, rotate the affected keys and follow your retention policy for historical logs and backups.
 
-See [evaluation results](eval/README.md). Backend tests require a separate PostgreSQL database with pgvector. Use a disposable database ending in `_test` and set `TEST_DATABASE_URL` explicitly if outside the default local test service. Tests drop mapped tables.
+## Limits and test evidence
+
+This repository targets local development. The SDK queues are best effort, rate limits are per process, and browser telemetry can be fabricated. Archive filters cannot detect secrets embedded in ordinary source. The health score excludes runtime incident volume and does not prove full file coverage. See [open issues](progress.md#open-issues).
+
+[Recorded evaluations](eval/README.md) cover five synthetic Gemini repairs. OpenAI has mocked integration coverage. Live OpenAI evaluation was skipped. The [framework tests](backend/tests/test_python_sdk.py) check error capture, release matching and saved Gemini repairs using separate demo apps.
+
+**Use a disposable test database.** Backend tests drop mapped tables. The database must have pgvector, use a name ending in `_test` and differ from the application database. Set `TEST_DATABASE_URL` explicitly when using another test service. Live tests require `TRIAGE_LIVE_DEMO=1`, the demo dependencies and a Gemini key. They send demo code to the provider and can incur charges.
