@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose a change to an existing workflow or a new capability.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing requests first. Keep private code, logs and credentials out of examples.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the affected users, the current workflow and where it falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would success look like?
+      description: Give an example input and the expected outcome, or a short acceptance test.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and trade-offs
+      description: Include workarounds, compatibility needs and privacy implications.

@@ -1,0 +1,43 @@
+name: Bug report
+description: Report unexpected behavior with a minimal reproducible example.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For vulnerabilities, follow the [security policy](https://github.com/nayanchellani/automated-bug-remediation/blob/main/SECURITY.md) privately. Use synthetic data only. Omit tokens, real stack traces and source archives.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Backend
+        - Dashboard
+        - Python SDK
+        - Node or browser SDK
+        - CLI or snapshot uploads
+        - Analysis or repair
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Commit or SDK version, operating system and runtime
+      placeholder: "Example: Python SDK 0.2.0, Ubuntu, Python 3.12"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with a clean test project. Include the smallest synthetic input that triggers the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+      description: Include a short redacted error message if useful.
+    validations:
+      required: true

@@ -121,3 +121,9 @@ This repository targets local development. The SDK queues are best effort, rate 
 [Recorded evaluations](eval/README.md) cover five synthetic Gemini repairs. OpenAI has mocked integration coverage. Live OpenAI evaluation was skipped. The [framework tests](backend/tests/test_python_sdk.py) check error capture, release matching and saved Gemini repairs using separate demo apps.
 
 **Use a disposable test database.** Backend tests drop mapped tables. The database must have pgvector, use a name ending in `_test` and differ from the application database. Set `TEST_DATABASE_URL` explicitly when using another test service. Live tests require `TRIAGE_LIVE_DEMO=1`, the demo dependencies and a Gemini key. They send demo code to the provider and can incur charges.
+
+## Community
+
+Read the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md) before submitting a change. Report vulnerabilities privately using the [security policy](SECURITY.md).
+
+[Changelog](CHANGELOG.md) · [MIT license](LICENSE)

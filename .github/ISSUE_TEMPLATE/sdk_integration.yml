@@ -1,0 +1,29 @@
+name: SDK integration request
+description: Suggest support for another runtime, framework or SDK integration.
+title: "[SDK] "
+body:
+  - type: input
+    id: target
+    attributes:
+      label: Language, framework and versions
+      placeholder: "Example: Node.js 22 with Express 5"
+    validations:
+      required: true
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Where should Triage Engine integrate?
+      description: Describe the lifecycle hook, events to capture and how you handle these today.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example integration and expected behavior
+      description: Use a synthetic example. Describe what must be redacted or excluded before transmission.
+    validations:
+      required: true
+  - type: input
+    id: reference
+    attributes:
+      label: Official framework documentation URL
