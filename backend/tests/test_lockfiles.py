@@ -152,3 +152,24 @@ async def test_exact_package_json_versions_are_still_partial(monkeypatch):
     monkeypatch.setattr("app.core.osv._query_pages", pages)
     result = await batch_query([dep("b", "1.0.0")])
     assert result.status == "partial" and "NOT checked" in result.error
+
+
+@pytest.mark.asyncio
+async def test_incomplete_workspace_retains_missing_packages_and_withholds_score(monkeypatch):
+    async def pages(client, chunk, matches):
+        return len(chunk), 0
+
+    monkeypatch.setattr("app.core.osv._query_pages", pages)
+    lock = """lockfileVersion: '9.0'
+importers:
+  packages/web:
+    dependencies:
+      a: {version: 1.0.0}
+"""
+    rows = parse_manifests({"pnpm-lock.yaml": lock, "packages/web/package.json":
+                            '{"dependencies":{"a":"^1","b":"2.0.0"}}'})
+    assert sorted((r["name"], r["version"]) for r in rows) == [("a", "1.0.0"), ("b", "2.0.0")]
+    # Missing graph alone must also trigger partial coverage without a fallback manifest.
+    for subset in (rows, parse_manifests({"pnpm-lock.yaml": lock})):
+        result = await batch_query([Dependency(**r) for r in subset])
+        assert result.status == "partial" and "Incomplete dependency graph" in result.error

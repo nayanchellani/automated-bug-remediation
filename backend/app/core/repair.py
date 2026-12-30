@@ -9,7 +9,6 @@ import logging
 import os
 import subprocess
 import tempfile
-from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, TypedDict
 
@@ -49,11 +48,15 @@ def _analyze_source(tmp: str, file_path: str, code: str) -> list[dict]:
     return out["findings"]
 
 
-def _new_findings(original, patched, before, after, rule, target_line):
+def _unchanged_lines(original: str, patched: str) -> dict[int, int]:
     # Carry over diagnostics only on unchanged lines, including when earlier edits shift them.
     matcher = difflib.SequenceMatcher(None, original.splitlines(), patched.splitlines())
-    mapped = {a + offset + 1: b + offset + 1
+    return {a + offset + 1: b + offset + 1
               for a, b, size in matcher.get_matching_blocks() for offset in range(size)}
+
+
+def _new_findings(original, patched, before, after, rule, target_line):
+    mapped = _unchanged_lines(original, patched)
 
     def identity(item, line):
         return line, item["column"], item["rule"], item["message"]
@@ -67,9 +70,28 @@ def _new_findings(original, patched, before, after, rule, target_line):
             or identity(item, item["line"]) not in existing]
 
 
-def _undefined_names(code: str) -> Counter:
-    messages = Checker(ast.parse(code)).messages
-    return Counter(str(item.message_args[0]) for item in messages if isinstance(item, (UndefinedName, UndefinedLocal)))
+def _undefined_names(code: str) -> set[tuple[int, str, str, tuple]]:
+    tree = ast.parse(code)
+    # A sibling expression can change the column of an unchanged reference.
+    # Keep its structural position within the statement and its enclosing branches.
+    paths = {}
+
+    def visit(node, path):
+        if isinstance(node, ast.Name):
+            paths[node.lineno, node.col_offset] = path
+        for field, child in ast.iter_fields(node):
+            edge = (type(node).__name__, getattr(node, "name", None), field)
+            if isinstance(child, ast.AST):
+                visit(child, path + (edge,))
+            elif isinstance(child, list):
+                for index, item in enumerate(child):
+                    if isinstance(item, ast.AST):
+                        visit(item, path + (edge, None if isinstance(item, ast.stmt) else index))
+
+    visit(tree, ())
+    return {(item.lineno, type(item).__name__, str(item.message_args[0]),
+             paths.get((item.lineno, item.col), (item.col,)))
+            for item in Checker(tree).messages if isinstance(item, (UndefinedName, UndefinedLocal))}
 
 
 def _verify_python(original: str, patched_code: str) -> tuple[str, str]:
@@ -87,8 +109,12 @@ def _verify_python(original: str, patched_code: str) -> tuple[str, str]:
     try:
         before = _undefined_names(original)
     except Exception:  # the original may be the file with the syntax error
-        before = Counter()
-    if new := sorted(after - before):
+        before = set()
+    matcher = difflib.SequenceMatcher(None, original.splitlines(), patched_code.splitlines())
+    mapped = {a + i + 1: b + i + 1 for _, a, end_a, b, end_b in matcher.get_opcodes()
+              if end_a - a == end_b - b for i in range(end_a - a)}
+    existing = {(mapped[line], rule, name, path) for line, rule, name, path in before if line in mapped}
+    if new := sorted({item[2] for item in after - existing}):
         return "failed", "Undefined Python names in the patch: " + ", ".join(new[:10])
     return "static_passed", "Python syntax and undefined name checks passed. Runtime behavior untested."
 

@@ -244,11 +244,22 @@ async def run_orchestrated_scan_stream(
     else:
         orch.status = "completed" if complete else "partial"
 
-    # Prune older runs together with the audits and scans they created
-    for model in (OrchestratedScan, VulnAudit, Scan):
-        recent = (select(model.id).where(model.project_id == project_id)
-                  .order_by(model.started_at.desc()).limit(MAX_ORCHESTRATED_SCANS))
-        await db.execute(delete(model).where(model.project_id == project_id, model.id.not_in(recent)))
+    # Only retire children of expired full runs. Manual runs have separate retention.
+    await db.flush()
+    expired = (select(OrchestratedScan.id)
+               .where(OrchestratedScan.project_id == project_id,
+                      OrchestratedScan.status.in_(("completed", "failed", "partial")))
+               .order_by(OrchestratedScan.started_at.desc(), OrchestratedScan.id.desc())
+               .offset(MAX_ORCHESTRATED_SCANS))
+    removed = await db.execute(
+        delete(OrchestratedScan).where(OrchestratedScan.id.in_(expired))
+        .returning(OrchestratedScan.scan_id, OrchestratedScan.vuln_audit_id)
+    )
+    children = removed.all()
+    for model, ids in ((Scan, [row.scan_id for row in children if row.scan_id]),
+                       (VulnAudit, [row.vuln_audit_id for row in children if row.vuln_audit_id])):
+        if ids:
+            await db.execute(delete(model).where(model.project_id == project_id, model.id.in_(ids)))
 
     await db.commit()
 

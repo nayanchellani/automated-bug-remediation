@@ -142,10 +142,17 @@ function analyzeScript(relPath, source, ext) {
   const declared = declaredGlobalsFromComments(ast.comments)
 
   try {
+    // Key extra bindings by lexical owner so nested declarations cannot leak to siblings.
+    const tsNames = new WeakMap()
     // Babel does not register these TypeScript declarations as bindings when they are exported
     traverse(ast, {
       'TSEnumDeclaration|TSModuleDeclaration|TSImportEqualsDeclaration'(p) {
-        if (p.node.id?.name) declared.add(p.node.id.name)
+        const name = p.node.id?.name
+        const owner = p.findParent(parent => parent.isProgram() || parent.isBlockStatement()
+          || parent.isTSModuleBlock() || parent.isSwitchStatement() || parent.isStaticBlock())
+        if (!name || !owner) return
+        if (!tsNames.has(owner.node)) tsNames.set(owner.node, new Set())
+        tsNames.get(owner.node).add(name)
       },
     })
     traverse(ast, {
@@ -159,7 +166,7 @@ function analyzeScript(relPath, source, ext) {
         if (p.findParent((parent) => parent.isFlow())) return
         // `typeof x` is safe for undeclared x
         if (parentType === 'UnaryExpression' && p.parent.operator === 'typeof') return
-        if (p.scope.hasBinding(name)) return
+        if (p.scope.hasBinding(name) || p.findParent(parent => tsNames.get(parent.node)?.has(name))) return
         make({
           line: node.loc?.start.line,
           column: (node.loc?.start.column ?? 0) + 1,

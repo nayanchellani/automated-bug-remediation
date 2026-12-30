@@ -191,6 +191,10 @@ def _files(paths) -> str:
 def _coverage_warnings(deps, skipped, tree) -> list[str]:
     """Say which packages were not checked, why, and what to do about it."""
     warnings = []
+    incomplete = {dep.source_file for dep in deps if dep.incomplete_lock}
+    if incomplete:
+        warnings.append(f"Incomplete dependency graph in {_files(incomplete)}. "
+                        "Regenerate the pnpm lockfile and push again.")
     npm = [dep for dep in skipped if dep.ecosystem == "npm"]
     python = [dep for dep in skipped if dep.ecosystem != "npm"]
     if npm:
@@ -207,7 +211,7 @@ def _coverage_warnings(deps, skipped, tree) -> list[str]:
                    if dep.kind != "local" and PurePosixPath(dep.source_file or "").name == "package.json"}
     if direct_only:
         warnings.append(f"Only direct dependencies were read from {_files(direct_only)}. "
-                        "Transitive packages were NOT checked.")
+                        "Transitive packages were NOT checked. Push an up-to-date npm or pnpm lockfile.")
         sizes = {entry["path"]: entry.get("size", 0) for entry in tree}
         folders = {folder for path in direct_only for folder in PurePosixPath(path).parents}
         for name in ("yarn.lock", "bun.lock", "bun.lockb"):
@@ -249,6 +253,7 @@ async def batch_query(deps: list[Dependency], tree: list[dict] | None = None) ->
 
     pinned = list(unique.values())
     matches = {}
+    failed_files = set()
     successful = failed = missing = 0
     findings = []
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -256,6 +261,8 @@ async def batch_query(deps: list[Dependency], tree: list[dict] | None = None) ->
             ok, errors = await _query_pages(client, pinned[start:start + BATCH_SIZE], matches)
             successful += ok
             failed += errors
+            if errors:
+                failed_files.update(dep.source_file for dep in pinned[start:start + BATCH_SIZE])
 
         # Bound both requests and allocated tasks. One GET per unique advisory.
         ids = list(matches)
@@ -267,7 +274,8 @@ async def batch_query(deps: list[Dependency], tree: list[dict] | None = None) ->
 
     warnings = _coverage_warnings(deps, skipped, tree or [])
     if failed:
-        warnings.append(f"OSV queries incomplete for {failed} dependencies.")
+        warnings.append(f"OSV queries incomplete for {failed} dependencies. "
+                        f"Affected batches include {_files(failed_files)}. Retry the audit.")
     if missing:
         warnings.append(f"Details unavailable for {missing} advisories.")
     if any(v.severity == "UNKNOWN" for v in findings):

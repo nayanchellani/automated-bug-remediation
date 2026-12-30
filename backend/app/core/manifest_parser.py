@@ -122,23 +122,30 @@ def _pnpm_key(name: str, version: str) -> str:
     return f"{name}@{version}"
 
 
-def parse_pnpm_lock(path: str, text: str) -> tuple[list[Entry], set[str]]:
-    """Read pnpm lockfile versions 6 and 9. Returns entries and the workspace folders covered."""
+def parse_pnpm_lock(path: str, text: str) -> tuple[list[Entry], dict[str, set[str]], bool]:
+    """Read pnpm lockfile versions 6 and 9. Track direct names per importer and missing graph edges."""
     results = {}
-    folders = set()
+    direct: dict[str, set[str]] = {}
+    incomplete = False
     try:
         documents = _yaml_documents(text)
     except (yaml.YAMLError, ValueError):
-        return [], set()
+        return [], {}, True
     for data in map(_object, documents):
         if str(data.get("lockfileVersion", "")).split(".")[0] not in ("6", "9"):
             continue
         # Version 6 keys start with "/" and keep dependencies in packages. Version 9 uses snapshots.
-        graph = {key.removeprefix("/"): _object(meta)
-                 for key, meta in _object(data.get("snapshots") or data.get("packages")).items()}
+        section = "snapshots" if str(data["lockfileVersion"]).startswith("9") else "packages"
+        graph = {key.removeprefix("/"): meta for key, meta in _object(data.get(section)).items()
+                 if isinstance(meta, dict)}
         # A single project in version 6 has no importers and lists its dependencies at the root.
         importers = _object(data.get("importers")) or {".": data}
-        folders.update(importers)
+        for folder, importer in importers.items():
+            for group in ("dependencies", "optionalDependencies", "devDependencies"):
+                for name, item in _object(_object(importer).get(group)).items():
+                    version = item.get("version") if isinstance(item, dict) else item
+                    if isinstance(version, str) and version:
+                        direct.setdefault(folder, set()).add(name)
 
         # Walk production first, so a package is dev only when nothing else reaches it.
         for dev, groups in ((False, ("dependencies", "optionalDependencies")), (True, ("devDependencies",))):
@@ -150,7 +157,8 @@ def parse_pnpm_lock(path: str, text: str) -> tuple[list[Entry], set[str]]:
             seen = set()
             while pending:
                 name, version = pending.pop()
-                if not isinstance(version, str):
+                if not isinstance(version, str) or not version:
+                    incomplete = True
                     continue
                 if _kind(version) == "local":
                     results.setdefault((name, None, "local"), dev)
@@ -166,11 +174,13 @@ def parse_pnpm_lock(path: str, text: str) -> tuple[list[Entry], set[str]]:
                     if at < 0:
                         continue
                     results.setdefault((package[:at], _npm_pin(package[at + 1:]), "registry"), dev)
+                if key not in graph:
+                    incomplete = True
                 meta = graph.get(key, {})
                 for group in ("dependencies", "optionalDependencies"):
                     pending.extend(_object(meta.get(group)).items())
     return [("npm", name, version, dev, path, kind)
-            for (name, version, kind), dev in results.items()], folders
+            for (name, version, kind), dev in results.items()], direct, incomplete
 
 
 def _npm_workspaces(text: str) -> set[str]:
@@ -203,24 +213,33 @@ def parse_manifests(manifests: dict[str, str]) -> list[dict]:
     """Prefer usable locks over package.json, including for workspace members of the lock."""
     locks = {}
     covered = set()
+    pnpm_direct: dict[PurePosixPath, set[str]] = {}
+    incomplete_locks = set()
     for path, text in manifests.items():
         file = PurePosixPath(path)
         if file.name == "package-lock.json":
-            entries, folders = parse_package_lock(path, text), _npm_workspaces(text)
+            entries = parse_package_lock(path, text)
+            if entries:
+                covered.update(file.parent / folder for folder in {".", *_npm_workspaces(text)})
         elif file.name == "pnpm-lock.yaml":
-            entries, folders = parse_pnpm_lock(path, text)
+            entries, direct, incomplete = parse_pnpm_lock(path, text)
+            if incomplete:
+                incomplete_locks.add(path)
+            if entries:
+                for folder, names in direct.items():
+                    pnpm_direct.setdefault(file.parent / folder, set()).update(names)
         else:
             continue
         locks[path] = entries
-        if entries:
-            covered.update(file.parent / folder for folder in {".", *folders})
+
     unique = {}
     for path, text in manifests.items():
         file = PurePosixPath(path)
         if path in locks:
             entries = locks[path]
         elif file.name == "package.json" and file.parent not in covered:
-            entries = parse_package_json(path, text)
+            resolved = pnpm_direct.get(file.parent, set())
+            entries = [entry for entry in parse_package_json(path, text) if entry[1] not in resolved]
         elif file.name == "requirements.txt":
             entries = parse_requirements_txt(path, text)
         else:
@@ -231,5 +250,6 @@ def parse_manifests(manifests: dict[str, str]) -> list[dict]:
             key = ecosystem, name, version, source, kind
             if key not in unique or not dev:
                 unique[key] = dict(ecosystem=ecosystem, name=name, version=version,
-                                   is_dev=dev, source_file=source, kind=kind)
+                                   is_dev=dev, source_file=source, kind=kind,
+                                   incomplete_lock=source in incomplete_locks)
     return list(unique.values())

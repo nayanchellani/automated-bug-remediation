@@ -17,6 +17,7 @@ from app.core.orchestrator import MAX_ORCHESTRATED_SCANS, run_orchestrated_scan_
 from app.core.osv import AuditResult
 from app.core.repair import _edit_range, verify_patched_code
 from app.main import app
+from app.models.orchestrated_scan import OrchestratedScan
 from app.models.project import Project
 from app.models.scan import Scan
 from app.models.snapshot import Snapshot
@@ -193,13 +194,33 @@ async def test_full_scans_prune_their_audits_and_scans_and_show_truncation(test_
         db.add(snapshot)
         await db.flush()
         old = datetime.now(timezone.utc) - timedelta(days=1)
-        for model in (Scan, VulnAudit):
-            db.add_all([model(project_id=project.id, snapshot_id=snapshot.id, status="completed", started_at=old)
-                        for _ in range(MAX_ORCHESTRATED_SCANS + 3)])
+        attrs = dict(project_id=project.id, snapshot_id=snapshot.id, status="completed", started_at=old)
+        manual = [Scan(**attrs), VulnAudit(**attrs)]
+        db.add_all(manual)
+        for _ in range(MAX_ORCHESTRATED_SCANS + 3):
+            scan, audit_row = Scan(**attrs), VulnAudit(**attrs)
+            db.add_all([scan, audit_row])
+            await db.flush()
+            db.add(OrchestratedScan(**attrs, scan_id=scan.id, vuln_audit_id=audit_row.id))
         await db.commit()
         events = [event async for event in run_orchestrated_scan_stream(project.id, snapshot, db)]
         final = json.loads(events[-1].split("data: ")[1])
         assert final["status"] == "partial" and final["health_score"] is None and "not shown" in final["error"]
-        for model in (Scan, VulnAudit):
-            assert await db.scalar(select(func.count()).select_from(model)) == MAX_ORCHESTRATED_SCANS
+        for row in manual:
+            model = type(row)
+            assert await db.scalar(select(func.count()).select_from(model)) == MAX_ORCHESTRATED_SCANS + 1
+            assert await db.scalar(select(model.id).where(model.id == row.id)) == row.id
         assert await db.get(Scan, final["scan_id"])
+
+
+def test_moved_undefined_name_is_not_grandfathered():
+    before = "def f(flag):\n    if flag: return missing\n    return 0\n"
+    after = "def f(flag):\n    if flag: return 0\n    return missing\n"
+    assert verify_patched_code("a.py", after, original=before)[0] == "failed"
+    assert verify_patched_code("a.py", "# comment\n" + before, original=before)[0] == "static_passed"
+
+
+def test_enum_is_only_visible_in_its_own_scope(tmp_path):
+    _, findings, _ = analyze(tmp_path, {"enum.ts":
+        "function f(){enum E { A } console.log(E.A)}\nconsole.log(E.A)"})
+    assert [(f["rule"], f["line"]) for f in findings] == [("no-undef", 2)]

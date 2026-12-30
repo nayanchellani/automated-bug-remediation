@@ -128,6 +128,7 @@ async def upload_snapshot(
             is_dev=dep_data["is_dev"],
             source_file=dep_data["source_file"],
             kind=dep_data["kind"],
+            incomplete_lock=dep_data["incomplete_lock"],
         )
         db.add(dep)
 

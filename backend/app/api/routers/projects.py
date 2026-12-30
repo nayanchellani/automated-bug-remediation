@@ -83,7 +83,12 @@ async def delete_project(
     await db.delete(project)
     await db.commit()
     # After the commit, so a failed delete never loses archives that are still referenced
-    await run_in_threadpool(shutil.rmtree, os.path.join(snapshots.STORAGE_DIR, str(project_id)), ignore_errors=True)
+    try:
+        await run_in_threadpool(shutil.rmtree, os.path.join(snapshots.STORAGE_DIR, str(project_id)))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logging.getLogger(__name__).exception("Archive cleanup failed for deleted project %s", project_id)
     return {"message": "Project deleted successfully", "id": project_id}
 
 @router.post("/{project_id}/api-keys", response_model=ApiKeyCreatedOut, status_code=status.HTTP_201_CREATED)

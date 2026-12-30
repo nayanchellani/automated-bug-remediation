@@ -13,6 +13,7 @@ class Dependency(Base):
     version = Column(Text, nullable=True)
     is_dev = Column(Boolean, default=False, nullable=False)
     source_file = Column(Text, nullable=False)
+    incomplete_lock = Column(Boolean, nullable=False, default=False, server_default="false")
     kind = Column(String(10), nullable=False, default="registry", server_default="registry")  # "registry" | "local"
 
     snapshot = relationship("Snapshot", back_populates="dependencies")
