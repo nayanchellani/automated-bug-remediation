@@ -67,7 +67,7 @@ async def run_scan(
     db.add(scan)
 
     try:
-        files_analyzed, raw_findings = await asyncio.to_thread(run_analysis, snapshot.archive_path)
+        files_analyzed, raw_findings, scan.error = await asyncio.to_thread(run_analysis, snapshot.archive_path)
         scan.files_analyzed = files_analyzed
         scan.finding_count = len(raw_findings)
         await db.flush()

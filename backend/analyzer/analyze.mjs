@@ -47,11 +47,12 @@ function pluginsFor(ext) {
     case '.ts':
     case '.mts':
     case '.cts':
-      return ['typescript']
+      return ['typescript', 'decorators-legacy', 'decoratorAutoAccessors']
     case '.tsx':
-      return ['typescript', 'jsx']
+      return ['typescript', 'jsx', 'decorators-legacy', 'decoratorAutoAccessors']
     default:
-      return ['jsx']
+      // Flow types are only parsed where they are unambiguous or the file has a @flow comment
+      return ['jsx', 'flow', 'decorators-legacy', 'decoratorAutoAccessors']
   }
 }
 
@@ -141,6 +142,12 @@ function analyzeScript(relPath, source, ext) {
   const declared = declaredGlobalsFromComments(ast.comments)
 
   try {
+    // Babel does not register these TypeScript declarations as bindings when they are exported
+    traverse(ast, {
+      'TSEnumDeclaration|TSModuleDeclaration|TSImportEqualsDeclaration'(p) {
+        if (p.node.id?.name) declared.add(p.node.id.name)
+      },
+    })
     traverse(ast, {
       ReferencedIdentifier(p) {
         const node = p.node
@@ -149,6 +156,7 @@ function analyzeScript(relPath, source, ext) {
         // Skip TypeScript type positions (type names are not value references)
         const parentType = p.parent?.type || ''
         if (parentType.startsWith('TS')) return
+        if (p.findParent((parent) => parent.isFlow())) return
         // `typeof x` is safe for undeclared x
         if (parentType === 'UnaryExpression' && p.parent.operator === 'typeof') return
         if (p.scope.hasBinding(name)) return

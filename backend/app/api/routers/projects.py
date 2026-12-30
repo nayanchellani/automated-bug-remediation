@@ -1,10 +1,13 @@
 import logging
+import os
+import shutil
 from datetime import datetime, timezone
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import func
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_db, get_current_user
 from app.models.user import User
@@ -12,6 +15,7 @@ from app.models.project import Project
 from typing import Literal
 from app.models.api_key import ApiKey
 from app.models.error_event import ErrorEvent
+from app.api.routers import snapshots
 from app.api.routers.snapshots import resolve_incident_snapshot
 from app.models.scan import Scan
 from app.models.finding import Finding
@@ -78,6 +82,8 @@ async def delete_project(
 
     await db.delete(project)
     await db.commit()
+    # After the commit, so a failed delete never loses archives that are still referenced
+    await run_in_threadpool(shutil.rmtree, os.path.join(snapshots.STORAGE_DIR, str(project_id)), ignore_errors=True)
     return {"message": "Project deleted successfully", "id": project_id}
 
 @router.post("/{project_id}/api-keys", response_model=ApiKeyCreatedOut, status_code=status.HTTP_201_CREATED)
@@ -268,7 +274,7 @@ async def get_incident_context(
         )
         all_findings = findings_res.scalars().all()
         for f in all_findings:
-            f_norm = f.file.replace("\\", "/").lstrip("./")
+            f_norm = normalize_raw_path(f.file) or ""
             if f_norm == target_match or target_match.endswith("/" + f_norm) or f_norm.endswith("/" + target_match):
                 if incident.line is None or abs(f.line - incident.line) <= 10:
                     correlated_findings.append(f)

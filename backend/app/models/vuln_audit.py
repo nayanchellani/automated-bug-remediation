@@ -27,9 +27,9 @@ class Vulnerability(Base):
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     audit_id = Column(String(36), ForeignKey("vuln_audits.id", ondelete="CASCADE"), nullable=False, index=True)
     osv_id = Column(String(100), nullable=False)         # e.g. GHSA-... or CVE-...
-    package_name = Column(String(200), nullable=False)
+    package_name = Column(Text, nullable=False)
     ecosystem = Column(String(20), nullable=False)
-    installed_version = Column(String(100), nullable=True)
+    installed_version = Column(Text, nullable=True)
     fixed_version = Column(String(100), nullable=True)
     severity = Column(String(20), nullable=False)        # CRITICAL | HIGH | MEDIUM | LOW
     summary = Column(Text, nullable=False)

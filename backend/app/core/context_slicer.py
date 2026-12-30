@@ -3,6 +3,7 @@ Runtime-to-Snapshot Correlation & AST Context Slicing.
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -129,19 +130,38 @@ def _extract_python_context(lines: List[str], target_line: Optional[int]) -> Dic
     end_line = None
 
     if target_line and 1 <= target_line <= len(lines):
-        # Walk backwards to find nearest def/async def/class
+        try:
+            tree = ast.parse("\n".join(lines))
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                first = min([node.lineno] + [item.lineno for item in node.decorator_list])
+                # Later matches in a parent-first walk are nested deeper
+                if first <= target_line <= node.end_lineno and (start_line is None or first >= start_line):
+                    keyword = {ast.FunctionDef: "def", ast.AsyncFunctionDef: "async def"}.get(type(node), "class")
+                    enclosing_symbol = f"{keyword} {node.name}"
+                    start_line, end_line = first, node.end_lineno
+            return {"enclosingSymbol": enclosing_symbol, "startLine": start_line,
+                    "endLine": end_line, "imports": imports}
+
+        # The file does not parse. Walk backwards to a def or class whose block holds the line.
         for i in range(target_line - 1, -1, -1):
             stripped = lines[i].lstrip()
             if stripped.startswith(("def ", "async def ", "class ")):
                 indent = len(lines[i]) - len(stripped)
-                enclosing_symbol = stripped.split("(")[0].split(":")[0].strip()
-                start_line = i + 1
                 # Walk forward until indent returns to <= indent (non-blank)
-                end_line = start_line
+                last = i + 1
                 for j in range(i + 1, len(lines)):
                     if lines[j].strip() and (len(lines[j]) - len(lines[j].lstrip())) <= indent:
                         break
-                    end_line = j + 1
+                    last = j + 1
+                if last < target_line:
+                    continue
+                enclosing_symbol = stripped.split("(")[0].split(":")[0].strip()
+                start_line, end_line = i + 1, last
                 break
 
     return {
@@ -196,10 +216,11 @@ def slice_code_context(code: str, file_path: str, target_line: Optional[int]) ->
             start_line = 1
             end_line = min(len(lines), 40)
 
-    # Cap overly huge slices (e.g. a whole Express app file) to ±25 lines around target_line
+    # Cap overly huge slices to ±25 lines around target_line, without leaving the symbol:
+    # this range also limits which lines a repair may edit.
     if target_line and (end_line - start_line) > 80:
-        start_line = max(1, target_line - 25)
-        end_line = min(len(lines), target_line + 25)
+        start_line = max(start_line, target_line - 25)
+        end_line = min(end_line, target_line + 25)
 
     code_slice = _format_code_slice(lines, start_line, end_line, target_line)
 

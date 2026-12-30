@@ -8,11 +8,17 @@ from app.db.session import Base
 from app.api.deps import get_db
 from app.main import app
 from app.core.config import postgres_url, settings
+from app.core.request_guard import ip_limiter
 
 
 @pytest.fixture(scope="session")
 def anyio_backend():
     return "asyncio"
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    ip_limiter.storage.reset()
+
 
 async def _init_engine() -> AsyncEngine:
     """Connects to PostgreSQL test DB. Fails loudly if Postgres is unavailable."""

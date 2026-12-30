@@ -128,7 +128,7 @@ async def test_orchestration_sse_stream_and_history(test_db, user, project, snap
     ]
 
     with patch("app.core.orchestrator.batch_query", new_callable=AsyncMock, return_value=AuditResult(mock_vulns)), \
-         patch("app.core.orchestrator.run_analysis", return_value=(1, mock_findings)):
+         patch("app.core.orchestrator.run_analysis", return_value=(1, mock_findings, None)):
         async with make_client(user) as client:
             resp = await client.post(f"/projects/{project.id}/orchestration/run")
             assert resp.status_code == 200

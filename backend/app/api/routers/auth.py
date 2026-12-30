@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Response, Cookie
 from sqlalchemy.ext.asyncio import AsyncSession
 import jwt
 from app.api.deps import get_db
-from app.schemas.user import UserCreate, UserOut, Token
+from app.schemas.user import UserCreate, UserLogin, UserOut, Token
 from app.core.security import create_access_token, create_refresh_token, ALGORITHM
 from app.core.config import settings
 from app.services import user_service
@@ -18,7 +18,7 @@ async def register(user_in: UserCreate, db: AsyncSession = Depends(get_db)):
     return user
 
 @router.post("/login", response_model=Token)
-async def login(response: Response, user_in: UserCreate, db: AsyncSession = Depends(get_db)):
+async def login(response: Response, user_in: UserLogin, db: AsyncSession = Depends(get_db)):
 
     user = await user_service.authenticate_user(db, user_in.email, user_in.password)
     
