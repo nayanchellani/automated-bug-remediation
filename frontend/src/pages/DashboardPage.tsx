@@ -1501,7 +1501,7 @@ export default function DashboardPage() {
                                 )}
 
                                 {rep.diff && (
-                                  <CodeBlock files={[{ filename: `${rep.patched_file ?? 'patch'} (diff)`, code: rep.diff, language: 'diff' }]} />
+                                  <CodeBlock showCopy={Boolean(cleanCode)} files={[{ filename: `${rep.patched_file ?? 'patch'} (diff)`, code: rep.diff, language: 'diff' }]} />
                                 )}
 
                                 {rep.verification_logs && (

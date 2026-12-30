@@ -11,15 +11,15 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@radix-ui/react-scroll-area": "^1.4.7",
+    "@radix-ui/react-tabs": "^1.2.8",
     "@tailwindcss/vite": "^4.3.3",
     "autoprefixer": "^10.6.1",
     "axios": "^1.20.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.52.0",
-    "motion": "^15.0.4",
     "postcss": "^8.5.29",
-    "radix-ui": "^1.10.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-router-dom": "^7.18.4",

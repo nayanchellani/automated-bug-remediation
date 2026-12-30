@@ -28,6 +28,7 @@ export type CodeBlockProps = React.ComponentProps<'div'> & {
   language?: BundledLanguage
   filename?: string
   files?: CodeBlockFile[]
+  showCopy?: boolean
   panelClassName?: string
   paneStyle?: React.CSSProperties
   highlightLines?: number[]
@@ -52,7 +53,7 @@ function splitShikiLines(html: string): string[] {
 async function highlight(code: string, lang: BundledLanguage = 'tsx'): Promise<string> {
   try {
     // Loaded on first use, because the highlighter is large
-    const { codeToHtml } = await import('shiki')
+    const { codeToHtml } = await import('@/lib/highlight')
 
     return await codeToHtml(code, {
       lang,
@@ -156,7 +157,7 @@ function CodeBlockPane({
             </>
           )
         ) : (
-          <pre className='p-4 font-mono text-sm leading-relaxed opacity-0'>{code}</pre>
+          <pre className='p-4 font-mono text-sm leading-relaxed text-neutral-300'>{code}</pre>
         )}
       </ScrollArea>
     </div>
@@ -168,6 +169,7 @@ function CodeBlock({
   language = 'tsx',
   filename,
   files,
+  showCopy = true,
   className,
   panelClassName,
   paneStyle,
@@ -239,7 +241,7 @@ function CodeBlock({
           </span>
         )}
 
-        {activeFile && (
+        {showCopy && activeFile && (
           <CopyButton
             key={activeFile.filename}
             iconOnly

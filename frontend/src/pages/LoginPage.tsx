@@ -1,3 +1,4 @@
+import { authError } from '../lib/authError'
 import { AuthLayout } from '../components/AuthLayout'
 import React, { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -22,7 +23,7 @@ export default function LoginPage() {
       setAccessToken(data.access_token)
       navigate('/dashboard')
     } catch (err: any) {
-      setError(err.response?.data?.detail ?? 'Login failed. Check your credentials.')
+      setError(authError(err.response?.data?.detail, 'Login failed. Check your credentials.'))
     } finally {
       setLoading(false)
     }

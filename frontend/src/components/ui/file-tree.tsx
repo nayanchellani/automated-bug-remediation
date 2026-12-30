@@ -271,7 +271,7 @@ function FileTreeFolder({
           ) : (
             <FolderIcon aria-hidden='true' className='text-muted-foreground size-4 shrink-0' />
           ))}
-        <span className='min-w-0 flex-1 truncate'>{name}</span>
+        <span title={id} className='min-w-0 flex-1 truncate'>{name}</span>
         {suffix}
       </div>
       <div
@@ -319,7 +319,7 @@ function FileTreeFile({ id, name, icon, suffix, className, onClick, ...props }: 
       {icon ?? (
         <FileIcon aria-hidden='true' className='text-muted-foreground size-4 shrink-0' />
       )}
-      <span className='min-w-0 flex-1 truncate'>{name}</span>
+      <span title={id} className='min-w-0 flex-1 truncate'>{name}</span>
       {suffix}
     </div>
   )
