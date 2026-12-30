@@ -1,4 +1,5 @@
 import { AiPanel } from './AiPanel'
+import { CopyButton } from '../components/CopyButton'
 import { Dialog } from '../components/Dialog'
 import { ProjectShell, type Section } from '../components/ProjectShell'
 import { replacement } from '../lib/replacement'
@@ -29,8 +30,6 @@ import {
 } from '../lib/api'
 import {
   Key,
-  Copy,
-  Check,
   Trash2,
   AlertTriangle,
   Plus,
@@ -160,22 +159,6 @@ const INCIDENT_PAGE_SIZE = 20
 const INCIDENT_MAX_LIMIT = 99
 const INCIDENT_POLL_MS = 4000
 
-// navigator.clipboard only exists on secure origins (https / localhost); fall back to execCommand
-function copyText(text: string) {
-  if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(text).catch(() => {})
-    return
-  }
-  const ta = document.createElement('textarea')
-  ta.value = text
-  ta.style.position = 'fixed'
-  ta.style.opacity = '0'
-  document.body.appendChild(ta)
-  ta.select()
-  try { document.execCommand('copy') } catch { /* nothing else to try */ }
-  document.body.removeChild(ta)
-}
-
 function RepairStatus({ status }: { status: FixAttemptOut['status'] }) {
   const passed = status === 'static_passed'
   const label = passed ? 'Static checks passed' : status === 'verified' ? 'unverified' : status
@@ -246,14 +229,11 @@ export default function DashboardPage() {
   const [repairAttempt, setRepairAttempt] = useState<FixAttemptOut | null>(null)
   const [runningRepair, setRunningRepair] = useState(false)
   const [repairError, setRepairError] = useState<string | null>(null)
-  const [copiedDiff, setCopiedDiff] = useState(false)
-  const [copiedCleanCode, setCopiedCleanCode] = useState(false)
 
   // Static Finding AI Repair state (keyed by finding.id)
   const [findingRepairs, setFindingRepairs] = useState<Record<string, FixAttemptOut>>({})
   const [runningFindingRepairId, setRunningFindingRepairId] = useState<string | null>(null)
   const [findingRepairErrors, setFindingRepairErrors] = useState<Record<string, string>>({})
-  const [copiedFindingCleanId, setCopiedFindingCleanId] = useState<string | null>(null)
 
   // API Keys state
   const [keyScope, setKeyScope] = useState<ApiKeyItem["scope"]>("telemetry")
@@ -262,7 +242,6 @@ export default function DashboardPage() {
   const [creatingKey, setCreatingKey] = useState(false)
   const [revokingId, setRevokingId] = useState<number | null>(null)
   const [createdKeyData, setCreatedKeyData] = useState<ApiKeyCreatedResponse | null>(null)
-  const [copied, setCopied] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   // Project creation state
@@ -556,8 +535,6 @@ export default function DashboardPage() {
     contextController.current = controller
     const { signal } = controller
     setRunningRepair(false)
-    setCopiedCleanCode(false)
-    setCopiedDiff(false)
     setShowContextModal(true)
     setLoadingIncidentContext(true)
     setIncidentContextError(null)
@@ -846,13 +823,9 @@ export default function DashboardPage() {
     }
   }
 
-  const handleCopyKey = () => {
-    if (!createdKeyData) return
-    const textToCopy = `${createdKeyData.scope === 'upload' ? 'TRIAGE_UPLOAD_KEY' : 'TRIAGE_API_KEY'}=${createdKeyData.raw_key}`
-    copyText(textToCopy)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
+  const createdKeyLine = createdKeyData
+    ? `${createdKeyData.scope === 'upload' ? 'TRIAGE_UPLOAD_KEY' : 'TRIAGE_API_KEY'}=${createdKeyData.raw_key}`
+    : ''
 
   const fileTree = useMemo(() => {
     if (!snapshot || !snapshot.tree) return null
@@ -1599,26 +1572,12 @@ export default function DashboardPage() {
                                     )}
                                   </div>
                                   {rep.diff && (
-                                    <button
-                                      onClick={() => {
-                                        copyText(cleanCode ?? rep.diff ?? '')
-                                        setCopiedFindingCleanId(f.id)
-                                        setTimeout(() => setCopiedFindingCleanId(null), 2000)
-                                      }}
-                                      className="bg-emerald-500/20 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-500/30 text-xs px-2.5 py-1 rounded-md flex items-center gap-1.5 cursor-pointer"
-                                    >
-                                      {copiedFindingCleanId === f.id ? (
-                                        <>
-                                          <Check className="w-3 h-3 text-emerald-400" />
-                                          Copied!
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Copy className="w-3 h-3" />
-                                          {cleanCode ? 'Copy Clean Code' : 'Copy Diff'}
-                                        </>
-                                      )}
-                                    </button>
+                                    <CopyButton
+                                      key={rep.id}
+                                      text={cleanCode ?? rep.diff}
+                                      label={cleanCode ? 'Copy Clean Code' : 'Copy Diff'}
+                                      className="bg-emerald-500/20 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-500/30 text-xs px-2.5 py-1 rounded-md"
+                                    />
                                   )}
                                 </div>
 
@@ -1881,31 +1840,20 @@ export default function DashboardPage() {
               <label className="text-xs uppercase tracking-wider text-neutral-400 font-mono">
                 Environment Variable
               </label>
-              <div className="flex items-center gap-2 bg-black border border-border p-2.5 rounded-lg group focus-within:border-white transition-colors">
+              <div className="flex flex-wrap items-center gap-2 bg-black border border-border p-2.5 rounded-lg group focus-within:border-white transition-colors">
                 <input
                   type="text"
                   readOnly
-                  value={`${createdKeyData.scope === 'upload' ? 'TRIAGE_UPLOAD_KEY' : 'TRIAGE_API_KEY'}=${createdKeyData.raw_key}`}
-                  className="bg-transparent font-mono text-xs text-neutral-200 w-full select-all"
+                  value={createdKeyLine}
+                  className="bg-transparent font-mono text-xs text-neutral-200 flex-1 min-w-0 select-all"
                   id="api-key-display-input"
                 />
-                <button
+                <CopyButton
                   id="copy-key-btn"
-                  onClick={handleCopyKey}
-                  className="px-3 py-1 bg-white text-black text-xs font-semibold rounded-md hover:bg-neutral-200 transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-black" />
-                      Copied!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copy
-                    </>
-                  )}
-                </button>
+                  text={createdKeyLine}
+                  label="Copy"
+                  className="px-3 py-1 bg-white text-black text-xs font-semibold rounded-md hover:bg-neutral-200 transition-colors"
+                />
               </div>
             </div>
 
@@ -2146,49 +2094,21 @@ export default function DashboardPage() {
                                     </span>
                                   )}
                                 </div>
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
                                   {cleanCode && (
-                                    <button
-                                      onClick={() => {
-                                        copyText(cleanCode)
-                                        setCopiedCleanCode(true)
-                                        setTimeout(() => setCopiedCleanCode(false), 2000)
-                                      }}
-                                      className="bg-emerald-500/20 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-500/30 text-xs px-2.5 py-1 rounded-md flex items-center gap-1.5 cursor-pointer"
-                                    >
-                                      {copiedCleanCode ? (
-                                        <>
-                                          <Check className="w-3 h-3 text-emerald-400" />
-                                          Copied Code!
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Copy className="w-3 h-3" />
-                                          Copy Clean Code
-                                        </>
-                                      )}
-                                    </button>
+                                    <CopyButton
+                                      key={`code-${repairAttempt.id}`}
+                                      text={cleanCode}
+                                      label="Copy Clean Code"
+                                      className="bg-emerald-500/20 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-500/30 text-xs px-2.5 py-1 rounded-md"
+                                    />
                                   )}
-                                  <button
-                                    onClick={() => {
-                                      copyText(repairAttempt.diff || '')
-                                      setCopiedDiff(true)
-                                      setTimeout(() => setCopiedDiff(false), 2000)
-                                    }}
-                                    className="btn-outline text-xs px-2.5 py-1 flex items-center gap-1.5 hover:bg-neutral-900 cursor-pointer"
-                                  >
-                                    {copiedDiff ? (
-                                      <>
-                                        <Check className="w-3 h-3 text-emerald-400" />
-                                        Copied!
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="w-3 h-3" />
-                                        Copy Diff
-                                      </>
-                                    )}
-                                  </button>
+                                  <CopyButton
+                                    key={`diff-${repairAttempt.id}`}
+                                    text={repairAttempt.diff}
+                                    label="Copy Diff"
+                                    className="btn-outline text-xs px-2.5 py-1 hover:bg-neutral-900"
+                                  />
                                 </div>
                               </div>
                               <pre className="p-3 rounded-md bg-[#070707] border border-border font-mono text-xs text-emerald-200 overflow-x-auto leading-relaxed select-all">
