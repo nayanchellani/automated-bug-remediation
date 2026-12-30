@@ -213,3 +213,53 @@ async def test_rate_limiting_100_per_minute(test_db):
         # 101st request gives 429 Too Many Requests
         res = await client.post("/ingest/error", headers=headers, json=payload)
         assert res.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_incident_deduplication_is_scoped_by_environment(test_db):
+    async with test_db() as session:
+        user = User(email="environment@example.com", password_hash="hash")
+        session.add(user)
+        await session.flush()
+        project = Project(name="Environment Test", user_id=user.id)
+        session.add(project)
+        await session.flush()
+        raw_key, prefix, key_hash = generate_api_key()
+        session.add(ApiKey(project_id=project.id, prefix=prefix, key_hash=key_hash))
+        project_id = project.id
+        await session.commit()
+
+    payload = {
+        "name": "ValueError",
+        "message": "Item 123 failed",
+        "stack": "ValueError: Item 123 failed",
+        "frames": [{"file": "src/app.py", "line": 14, "function": "load", "in_app": True}],
+        "release": "v1",
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for labels in (
+            {"environment": "production"},
+            {"environment": " production ", "count": 3},
+            {"environment": "staging"},
+            {},
+            {"environment": None},
+            {"environment": ""},
+            {"environment": "  "},
+            {"environment": "production", "release": "v2"},
+        ):
+            response = await client.post(
+                "/ingest/error", headers={"X-API-Key": raw_key}, json={**payload, **labels}
+            )
+            assert response.status_code == 202
+
+    async with test_db() as session:
+        rows = (await session.execute(
+            select(ErrorEvent).where(ErrorEvent.project_id == project_id)
+        )).scalars().all()
+        assert len(rows) == 4
+        assert {(row.release, row.environment): row.count for row in rows} == {
+            ("v1", "production"): 4,
+            ("v1", "staging"): 1,
+            ("v1", None): 4,
+            ("v2", "production"): 1,
+        }

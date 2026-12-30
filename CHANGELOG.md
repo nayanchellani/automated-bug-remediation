@@ -2,6 +2,14 @@
 
 This log summarizes user-visible changes. See [commit history](https://github.com/nayanchellani/automated-bug-remediation/commits/main/) for individual changes.
 
+## Unreleased
+
+### Fixed
+
+- Group new runtime incidents by environment as well as release. Missing or
+  blank environment labels share an unlabeled group. Existing incident history
+  is retained; new versioned fingerprints start separate groups.
+
 ## [0.1.0](https://github.com/nayanchellani/automated-bug-remediation/releases/tag/v0.1.0)
 
 ### Added

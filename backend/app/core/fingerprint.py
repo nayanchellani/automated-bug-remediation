@@ -1,4 +1,5 @@
 import hashlib
+import json
 import re
 from typing import Any
 
@@ -23,3 +24,16 @@ def compute_fingerprint(name: str, message: str, frames: list[Any]) -> tuple[str
         raw = f"{name}|{normalized_msg}"
 
     return hashlib.sha256(raw.encode()).hexdigest(), frame
+
+
+def scope_fingerprint(
+    fingerprint: str, release: str | None, environment: str | None
+) -> str:
+    """Scope new incidents by release and environment, including missing labels.
+
+    A new version avoids mixing previously grouped v2 rows with the new
+    grouping semantics. Structured encoding keeps the two labels independent.
+    """
+    labels = [fingerprint, (release or "").strip(), (environment or "").strip()]
+    raw = "v3:" + json.dumps(labels, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()

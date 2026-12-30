@@ -10,7 +10,7 @@ from app.api.deps import get_db, get_project_from_api_key
 from app.models.error_event import ErrorEvent
 from app.models.project import Project
 from app.schemas.ingest import ErrorIn
-from app.core.fingerprint import compute_fingerprint
+from app.core.fingerprint import compute_fingerprint, scope_fingerprint
 
 
 def api_key_rate_key(request: Request) -> str:
@@ -30,8 +30,8 @@ async def ingest_error(
 ):
     fp, frame = compute_fingerprint(payload.name, payload.message, payload.frames)
     release = (payload.release or "").strip() or None
-    # Version the fingerprint even for untagged events to isolate legacy groups.
-    fp = hashlib.sha256(f"v2:{fp}:{release or ''}".encode()).hexdigest()
+    environment = (payload.environment or "").strip() or None
+    fp = scope_fingerprint(fp, release, environment)
     now = datetime.now(timezone.utc)
 
     file_val = getattr(frame, "file", None) if frame else None
@@ -49,7 +49,7 @@ async def ingest_error(
         function=func_val,
         route=payload.route,
         method=payload.method,
-        environment=payload.environment,
+        environment=environment,
         release=release,
         release_scoped=True,
         count=payload.count,
