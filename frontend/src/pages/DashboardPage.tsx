@@ -1492,7 +1492,7 @@ export default function DashboardPage() {
                                   )}
                                 </div>
 
-                                {rep.error && <p className="text-rose-300">{rep.error}</p>}
+                                {rep.error && <p role="alert" className="text-rose-300">{rep.error}</p>}
                                 {rep.root_cause && (
                                   <div className="text-neutral-200 leading-relaxed">
                                     <span className="text-neutral-400 font-semibold">Root Cause: </span>
@@ -1981,7 +1981,7 @@ export default function DashboardPage() {
                         )}
 
                         {repairAttempt.error && (
-                          <div className="text-rose-300 text-xs font-mono">
+                          <div role="alert" className="text-rose-300 text-xs">
                             {repairAttempt.error}
                           </div>
                         )}

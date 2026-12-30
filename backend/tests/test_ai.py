@@ -104,6 +104,48 @@ async def test_output_retry_and_redaction(provider, monkeypatch):
     assert key.get_secret_value() not in str(failure.value)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,status,body,reason,code", [
+    ("gemini", 400, {"status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]},
+     "Invalid API key", "API_KEY_INVALID"),
+    ("gemini", 503, {"status": "UNAVAILABLE"}, "Service unavailable", "UNAVAILABLE"),
+    ("openai", 429, {"code": "insufficient_quota"}, "Quota exhausted", "insufficient_quota"),
+])
+async def test_chat_reason_through_real_adapters(monkeypatch, caplog, provider, status, body, reason, code):
+    import httpx2
+
+    async def send(self, request, **kwargs):
+        transport = httpx2 if isinstance(request, httpx2.Request) else httpx
+        error = {**body, "message": "private-key private-prompt"}
+        return transport.Response(status, request=request, json={"error": error})
+
+    for transport in (httpx, httpx2):
+        monkeypatch.setattr(transport.AsyncClient, "send", send)
+    model = llm.CHAT_MODELS[provider][0]
+    with pytest.raises(llm.ProviderError) as failure:
+        await llm.generate_patch(model, SecretStr("private-key"), "private-prompt")
+    assert reason in str(failure.value)
+    assert code in caplog.text and model in caplog.text and str(status) in caplog.text
+    assert "private-" not in str(failure.value) + caplog.text
+
+
+@pytest.mark.asyncio
+async def test_unknown_reason_redacted_for_key_check_and_embedding(monkeypatch, caplog):
+    async def send(self, request, **kwargs):
+        return httpx.Response(429, request=request, json={
+            "error": {"details": [{"reason": "private-code"}], "message": "private-message"}
+        })
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "private-key")
+    with pytest.raises(llm.ProviderError, match="Rate or quota limit reached") as key:
+        await llm.test_credential("gemini", SecretStr("private-key"))
+    with pytest.raises(llm.TransientEmbeddingError, match="Rate or quota limit reached") as embed:
+        await llm.embed_texts(["private-text"], project=Project(embedding_model="gemini-embedding-2"),
+                              task_type="RETRIEVAL_QUERY")
+    assert "private-" not in caplog.text + str(key.value) + str(embed.value)
+
+
 def test_unavailable_and_skipped_analysis(monkeypatch):
     assert repair.verify_patched_code("demo.go", "package main")[0] == "unverified"
     monkeypatch.setattr(repair, "ANALYZER_SCRIPT", "absent")

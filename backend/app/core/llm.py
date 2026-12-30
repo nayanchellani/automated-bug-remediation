@@ -1,4 +1,5 @@
 """The only LangChain boundary. Keep provider exceptions and credentials private."""
+import logging
 from typing import Literal
 
 import httpx
@@ -12,6 +13,7 @@ Provider = Literal["gemini", "openai"]
 CHAT_MODELS = {"gemini": ["gemini-3.5-flash-lite"], "openai": ["gpt-4.1-mini"]}
 EMBEDDING_MODELS = {"gemini": ["gemini-embedding-2"], "openai": ["text-embedding-3-small"]}
 EMBEDDING_DIM = 768
+logger = logging.getLogger(__name__)
 
 
 class ProviderError(RuntimeError):
@@ -20,6 +22,90 @@ class ProviderError(RuntimeError):
 
 class TransientEmbeddingError(ProviderError):
     """Transport failures, throttling or temporary provider outages."""
+
+
+_REASONS = {
+    "API_KEY_INVALID": "Invalid API key.",
+    "API_KEY_EXPIRED": "API key expired.",
+    "invalid_api_key": "Invalid API key.",
+    "insufficient_quota": "Quota exhausted. Check billing or usage limits.",
+    "QUOTA_EXCEEDED": "Quota exhausted. Check usage limits.",
+    "RATE_LIMIT_EXCEEDED": "Rate limit reached. Try again later.",
+    "rate_limit_exceeded": "Rate limit reached. Try again later.",
+    "context_length_exceeded": "Input exceeds the model's context limit.",
+    "model_not_found": "Model unavailable or access denied.",
+    "INVALID_ARGUMENT": "Invalid request.",
+    "UNAUTHENTICATED": "Authentication failed.",
+    "PERMISSION_DENIED": "Access denied.",
+    "RESOURCE_EXHAUSTED": "Rate or quota limit reached.",
+    "NOT_FOUND": "Requested resource not found.",
+    "UNAVAILABLE": "Service unavailable. Try again later.",
+    "INTERNAL": "Internal provider error.",
+    "DEADLINE_EXCEEDED": "Request timed out.",
+}
+_HTTP_REASONS = {
+    400: "Invalid request.", 401: "Authentication failed.", 403: "Access denied.",
+    404: "Requested resource not found.", 408: "Request timed out.",
+    413: "Request too large.", 429: "Rate or quota limit reached.",
+    502: "Bad gateway.", 503: "Service unavailable. Try again later.", 504: "Gateway timed out.",
+}
+
+
+def _request_failure(provider: Provider, model: str, operation: str, exc: Exception) -> ProviderError:
+    # LangChain wraps Gemini errors. Only use structured fields, never exception text,
+    # request URLs, raw response messages or arbitrary provider-supplied identifiers.
+    status = None
+    body = {}
+    reason = "Request failed. No specific reason available."
+    cause = exc
+    for _ in range(6):  # Bound traversal even for cyclic exception chains.
+        if cause is None:
+            break
+        if isinstance(cause, httpx.HTTPStatusError):
+            status = cause.response.status_code
+            try:
+                body = cause.response.json()
+            except ValueError:
+                pass
+            break
+        code = getattr(cause, "status_code", None) or getattr(cause, "code", None)
+        if isinstance(code, int) and 400 <= code <= 599:
+            status = code
+            body = getattr(cause, "body", None) or getattr(cause, "details", None)
+            break
+        if isinstance(cause, (TimeoutError, httpx.TimeoutException)) or type(cause).__name__ in (
+            "APITimeoutError", "GoogleTimeoutError", "ReadTimeout", "ConnectTimeout",
+        ):
+            reason = "Request timed out."
+            break
+        if isinstance(cause, (ConnectionError, httpx.TransportError)) or type(cause).__name__ in (
+            "APIConnectionError", "GoogleConnectionError",
+        ):
+            reason = "Could not connect to the provider."
+        cause = cause.__cause__
+
+    if isinstance(body, dict):
+        body = body.get("error", body)
+    if not isinstance(body, dict):
+        body = {}
+    details = body.get("details")
+    candidates = []
+    if isinstance(details, list):
+        candidates.extend(item.get("reason") for item in details if isinstance(item, dict))
+    candidates.extend([body.get("code"), body.get("type"), body.get("status")])
+    known = next((c for c in candidates if isinstance(c, str) and c in _REASONS), None)
+    if type(exc).__name__ == "GoogleContextOverflowError":
+        known = "context_length_exceeded"
+    if known:
+        reason = _REASONS[known]
+    elif status:
+        reason = _HTTP_REASONS.get(status, f"Request failed (HTTP {status}).")
+    logger.warning("AI failure provider=%s model=%s operation=%s status=%s code=%s exception=%s reason=%s",
+                   provider, model, operation, status, known, type(exc).__name__, reason)
+    transient = isinstance(exc, httpx.TransportError) or status in (408, 429) or (status or 0) >= 500
+    error = TransientEmbeddingError if operation == "embedding" and transient else ProviderError
+    name = "Gemini" if provider == "gemini" else "OpenAI"
+    return error(f"{name} — {reason}")
 
 
 class Patch(BaseModel):
@@ -94,14 +180,16 @@ async def generate_patch(model: str, key: SecretStr, prompt: str) -> Patch:
         for attempt in range(2):
             try:
                 return Patch.model_validate(await chat.ainvoke(messages))
-            except (ValidationError, OutputParserException, ValueError):
+            except (ValidationError, OutputParserException, ValueError) as exc:
                 if attempt:
+                    logger.warning("AI failure model=%s operation=chat code=invalid_output exception=%s",
+                                   model, type(exc).__name__)
                     raise ProviderError("Model returned invalid structured output twice.") from None
                 messages.append(("human", "Return only the required nonempty root_cause and patched_code."))
     except ProviderError:
         raise
-    except Exception:
-        raise ProviderError("Chat request failed. Check the key, model access and quota.") from None
+    except Exception as exc:
+        raise _request_failure(provider_for(model, CHAT_MODELS), model, "chat", exc) from None
 
 
 async def test_credential(provider: Provider, key: SecretStr) -> None:
@@ -116,8 +204,8 @@ async def test_credential(provider: Provider, key: SecretStr) -> None:
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             (await client.get(url, headers=headers)).raise_for_status()
-    except httpx.HTTPError:
-        raise ProviderError("Key check failed. Check provider access and connectivity.") from None
+    except httpx.HTTPError as exc:
+        raise _request_failure(provider, model, "key_check", exc) from None
 
 
 async def embed_texts(texts: list[str], *, project: Project, task_type: str) -> list[list[float]]:
@@ -159,11 +247,7 @@ async def embed_texts(texts: list[str], *, project: Project, task_type: str) -> 
                     raise ValueError
                 vectors.extend(rows)
         return vectors
-    except httpx.TransportError:
-        raise TransientEmbeddingError("Embedding provider unavailable.") from None
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code in (408, 429) or exc.response.status_code >= 500:
-            raise TransientEmbeddingError("Embedding provider temporarily unavailable.") from None
-        raise ProviderError("Embedding request rejected. Check model access and credentials.") from None
+    except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+        raise _request_failure(provider, model, "embedding", exc) from None
     except (httpx.HTTPError, KeyError, TypeError, ValueError, OverflowError):
         raise ProviderError("Embedding request failed or returned invalid vectors.") from None

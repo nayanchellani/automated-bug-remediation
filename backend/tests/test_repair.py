@@ -134,6 +134,20 @@ async def test_repair_loop_verifies_on_retry(test_db, db_session, user, project,
                 hist = await client.get(f"/projects/{project.id}/incidents/{inc.id}/repairs")
                 assert hist.status_code == 200
                 assert len(hist.json()) == 1
+
+        with patch("app.core.llm._chat") as chat:
+            chat.return_value.with_structured_output.return_value.ainvoke = AsyncMock(
+                side_effect=TimeoutError("private prompt and key")
+            )
+            async with make_client(user) as client:
+                url = f"/projects/{project.id}/incidents/{inc.id}"
+                failed = await client.post(f"{url}/repair?snapshot_id={snap.id}")
+                assert failed.status_code == 201
+                assert failed.json()["status"] == "failed"
+                assert failed.json()["error"] == "Gemini — Request timed out."
+                history = await client.get(f"{url}/repairs")
+                assert any(row["error"] == failed.json()["error"] for row in history.json())
+                assert "private prompt" not in failed.text + history.text
     finally:
         if os.path.exists(zip_path):
             os.remove(zip_path)
