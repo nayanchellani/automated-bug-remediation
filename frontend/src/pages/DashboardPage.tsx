@@ -1,9 +1,13 @@
 import { AiPanel } from './AiPanel'
+import { CodeBlock } from '@/components/ui/code-block'
 import { CopyButton } from '../components/CopyButton'
 import { Dialog } from '../components/Dialog'
 import { ProjectShell, type Section } from '../components/ProjectShell'
+import { SnapshotTree } from '../components/SnapshotTree'
+import { languageOf, parseCodeSlice } from '../lib/code'
+import { formatBytes } from '../lib/format'
 import { replacement } from '../lib/replacement'
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useAuth } from '../context/useAuth'
 import {
   projectApi,
@@ -17,7 +21,6 @@ import {
   type Snapshot,
   type SnapshotOption,
   type Dependency,
-  type SnapshotFile,
   type VulnAuditOut,
   type VulnerabilityOut,
   type ScanOut,
@@ -41,10 +44,6 @@ import {
   Activity,
   Layers,
   Package,
-  Folder,
-  File as FileIcon,
-  ChevronRight,
-  ChevronDown,
   Play,
   CheckCircle2,
   XCircle,
@@ -52,112 +51,25 @@ import {
   Search,
 } from 'lucide-react'
 
-// Tree node structure for collapsible directory view
-interface TreeNode {
-  name: string
-  path: string
-  isDir: boolean
-  size?: number
-  children?: { [key: string]: TreeNode }
-}
-
-function buildTree(files: SnapshotFile[]): TreeNode {
-  const root: TreeNode = { name: 'root', path: '', isDir: true, children: {} }
-
-  for (const file of files) {
-    const parts = file.path.split('/')
-    let curr = root
-
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i]
-      const isLast = i === parts.length - 1
-      const subPath = parts.slice(0, i + 1).join('/')
-
-      if (!curr.children) curr.children = {}
-
-      if (isLast) {
-        curr.children[part] = {
-          name: part,
-          path: subPath,
-          isDir: false,
-          size: file.size,
-        }
-      } else {
-        if (!curr.children[part]) {
-          curr.children[part] = {
-            name: part,
-            path: subPath,
-            isDir: true,
-            children: {},
-          }
-        }
-        curr = curr.children[part]
-      }
-    }
-  }
-
-  return root
-}
-
-function formatBytes(bytes?: number): string {
-  if (!bytes && bytes !== 0) return ''
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-function FileTreeNode({ node }: { node: TreeNode }) {
-  const [isOpen, setIsOpen] = useState(true)
-
-  if (!node.isDir) {
-    return (
-      <div className="flex items-center justify-between py-1 px-2 hover:bg-neutral-900/60 rounded-md text-xs font-mono text-neutral-300">
-        <div className="flex items-center gap-2">
-          <FileIcon className="w-3.5 h-3.5 text-neutral-400" />
-          <span>{node.name}</span>
-        </div>
-        <span className="text-neutral-400 text-xs">{formatBytes(node.size)}</span>
-      </div>
-    )
-  }
-
-  const childKeys = Object.keys(node.children || {}).sort((a, b) => {
-    const aIsDir = node.children![a].isDir
-    const bIsDir = node.children![b].isDir
-    if (aIsDir && !bIsDir) return -1
-    if (!aIsDir && bIsDir) return 1
-    return a.localeCompare(b)
-  })
-
-  return (
-    <div className="text-xs font-mono">
-      <button aria-expanded={isOpen}
-        onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-1.5 py-1 px-1.5 hover:bg-neutral-900/60 rounded-md cursor-pointer select-none text-neutral-200"
-      >
-        {isOpen ? (
-          <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
-        ) : (
-          <ChevronRight className="w-3.5 h-3.5 text-neutral-400" />
-        )}
-        <Folder className="w-3.5 h-3.5 text-neutral-400" />
-        <span className="font-medium text-neutral-200">{node.name}</span>
-      </button>
-      {isOpen && (
-        <div className="pl-4 border-l border-border ml-2 mt-0.5 space-y-0.5">
-          {childKeys.map((key) => (
-            <FileTreeNode key={key} node={node.children![key]} />
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
 const INCIDENT_PAGE_SIZE = 20
 // Backend caps `limit` at 100 and we request one extra row to detect "has more"
 const INCIDENT_MAX_LIMIT = 99
 const INCIDENT_POLL_MS = 4000
+
+function SourceSlice({ file, slice }: { file: string | null; slice: string }) {
+  const { code, startLine, errorLine } = parseCodeSlice(slice)
+  return (
+    <CodeBlock files={[{
+      filename: file ?? 'Source',
+      code,
+      language: languageOf(file),
+      showLineNumbers: true,
+      startLine,
+      highlightLines: errorLine ? [errorLine] : undefined,
+      highlightClassName: 'bg-amber-400/15',
+    }]} />
+  )
+}
 
 function RepairStatus({ status }: { status: FixAttemptOut['status'] }) {
   const passed = status === 'static_passed'
@@ -806,7 +718,7 @@ export default function DashboardPage() {
               },
             }))
           } else if (eventType === 'scan_complete') {
-            setOrchestrationError(data.error || null)
+            setOrchestrationError(data.status === 'failed' ? data.error || 'Scan failed' : null)
             await Promise.all([
               loadOrchestration(selectedProject.id, signal),
               loadVulnAudit(selectedProject.id, signal),
@@ -827,10 +739,7 @@ export default function DashboardPage() {
     ? `${createdKeyData.scope === 'upload' ? 'TRIAGE_UPLOAD_KEY' : 'TRIAGE_API_KEY'}=${createdKeyData.raw_key}`
     : ''
 
-  const fileTree = useMemo(() => {
-    if (!snapshot || !snapshot.tree) return null
-    return buildTree(snapshot.tree)
-  }, [snapshot])
+  const localDependencies = [...new Set(dependencies.filter((dep) => dep.kind === 'local').map((dep) => dep.name))]
 
   return (
     <>
@@ -912,7 +821,7 @@ export default function DashboardPage() {
               <p role="alert" className="text-xs text-amber-300">{latestOrchestration.error}</p>
             )}
             {orchestrationError && (
-              <div className="p-2.5 bg-red-950/40 border border-red-800 text-red-300 text-xs rounded">
+              <div role="alert" className="p-2.5 bg-red-950/40 border border-red-800 text-red-300 text-xs rounded">
                 {orchestrationError}
               </div>
             )}
@@ -1000,15 +909,17 @@ export default function DashboardPage() {
                       Initialize the SDK in your codebase. Once an uncaught exception or crash occurs, it will automatically appear here.
                     </p>
                   </div>
-                  <div className="max-w-md mx-auto text-left bg-black border border-border rounded-md p-3 font-mono text-xs text-neutral-300 space-y-2">
-                    <div className="text-neutral-400 text-xs font-sans"># 1. Install SDK</div>
-                    <div className="text-neutral-200">npm install @triage/sdk</div>
-                    <div className="text-neutral-400 text-xs font-sans pt-1"># 2. Add to server entry</div>
-                    <div className="text-neutral-400">
-                      import &#123; init &#125; from '@triage/sdk'<br/>
-                      init(&#123; apiKey: process.env.TRIAGE_API_KEY &#125;)
-                    </div>
-                  </div>
+                  <CodeBlock
+                    className="max-w-md mx-auto text-left"
+                    files={[
+                      { filename: '1. Install SDK', code: 'npm install @triage/sdk', language: 'bash' },
+                      {
+                        filename: '2. Add to server entry',
+                        code: "import { init } from '@triage/sdk'\ninit({ apiKey: process.env.TRIAGE_API_KEY })",
+                        language: 'typescript',
+                      },
+                    ]}
+                  />
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -1169,7 +1080,7 @@ export default function DashboardPage() {
                   <RefreshCw className="w-4 h-4 animate-spin text-neutral-400" />
                   Loading file tree...
                 </div>
-              ) : !snapshot || !fileTree || Object.keys(fileTree.children || {}).length === 0 ? (
+              ) : !snapshot?.tree?.length ? (
                 <div className="p-10 text-center space-y-4">
                   <div className="w-10 h-10 rounded-full bg-neutral-900 border border-border mx-auto flex items-center justify-center">
                     <Layers className="w-5 h-5 text-neutral-400" />
@@ -1180,25 +1091,13 @@ export default function DashboardPage() {
                       Run the Triage CLI from your project root to capture and upload a snapshot of your repository.
                     </p>
                   </div>
-                  <div className="max-w-md mx-auto text-left bg-black border border-border rounded-md p-3 font-mono text-xs text-neutral-300">
-                    <div className="text-neutral-400 text-xs font-sans pb-1"># In your project folder:</div>
-                    <div>npx triage push</div>
-                  </div>
+                  <CodeBlock
+                    className="max-w-md mx-auto text-left"
+                    files={[{ filename: 'In your project folder', code: 'npx triage push', language: 'bash' }]}
+                  />
                 </div>
               ) : (
-                <div className="space-y-1">
-                  {Object.keys(fileTree.children || {})
-                    .sort((a, b) => {
-                      const aIsDir = fileTree.children![a].isDir
-                      const bIsDir = fileTree.children![b].isDir
-                      if (aIsDir && !bIsDir) return -1
-                      if (!aIsDir && bIsDir) return 1
-                      return a.localeCompare(b)
-                    })
-                    .map((childKey) => (
-                      <FileTreeNode key={childKey} node={fileTree.children![childKey]} />
-                    ))}
-                </div>
+                <SnapshotTree key={snapshot.id} files={snapshot.tree} />
               )}
             </div>
           </section>
@@ -1234,7 +1133,7 @@ export default function DashboardPage() {
                   <div className="space-y-1">
                     <p className="text-sm font-medium text-neutral-300">No libraries discovered</p>
                     <p className="text-xs text-neutral-400 max-w-md mx-auto leading-relaxed">
-                      Upload a snapshot containing a <span className="font-mono text-neutral-300">package-lock.json</span>, <span className="font-mono text-neutral-300">package.json</span>, or <span className="font-mono text-neutral-300">requirements.txt</span>.
+                      Upload a snapshot containing a <span className="font-mono text-neutral-300">package-lock.json</span>, <span className="font-mono text-neutral-300">pnpm-lock.yaml</span>, <span className="font-mono text-neutral-300">package.json</span>, or <span className="font-mono text-neutral-300">requirements.txt</span>.
                     </p>
                   </div>
                 </div>
@@ -1257,7 +1156,11 @@ export default function DashboardPage() {
                             {dep.name}
                           </td>
                           <td className="py-3 px-4 font-mono">
-                            {dep.version ? (
+                            {dep.kind === 'local' ? (
+                              <span className="text-neutral-400 bg-neutral-900 px-1.5 py-0.5 rounded-md border border-neutral-700">
+                                local, not checked
+                              </span>
+                            ) : dep.version ? (
                               <span className="text-emerald-400 bg-emerald-950/40 px-1.5 py-0.5 rounded-md border border-emerald-900/50">
                                 {dep.version}
                               </span>
@@ -1339,10 +1242,20 @@ export default function DashboardPage() {
                   )}
                 </div>
 
-                {vulnAudit.error && (
-                  <div className="text-xs text-red-300 p-3 bg-red-950/30 border border-red-800 rounded">
+                {vulnAudit.error && (vulnAudit.status === 'failed' ? (
+                  <div role="alert" className="text-xs text-red-300 p-3 bg-red-950/30 border border-red-800 rounded">
                     Error: {vulnAudit.error}
                   </div>
+                ) : (
+                  <div role="status" className="text-xs text-amber-300 p-3 bg-amber-950/30 border border-amber-800 rounded space-y-1">
+                    <p className="font-semibold">Your snapshot uploaded successfully. The dependency check is incomplete.</p>
+                    <p>{vulnAudit.error}</p>
+                  </div>
+                ))}
+                {localDependencies.length > 0 && (
+                  <p className="text-xs text-neutral-400">
+                    Local, not checked: {localDependencies.join(', ')}. These come from your own files or workspace, not a registry.
+                  </p>
                 )}
 
                 {vulnAudit.vulns.length > 0 ? (
@@ -1462,8 +1375,8 @@ export default function DashboardPage() {
                 </div>
 
                 {latestScan.error && (
-                  <div className="text-xs text-red-300 p-3 bg-red-950/30 border border-red-800 rounded">
-                    Analysis Error: {latestScan.error}
+                  <div className={`text-xs p-3 border rounded ${latestScan.status === 'failed' ? 'text-red-300 bg-red-950/30 border-red-800' : 'text-amber-300 bg-amber-950/30 border-amber-800'}`}>
+                    {latestScan.status === 'failed' ? 'Analysis Error' : 'Warning'}: {latestScan.error}
                   </div>
                 )}
 
@@ -1531,9 +1444,7 @@ export default function DashboardPage() {
                           <p className="text-xs text-neutral-200">{f.message}</p>
 
                           {f.snippet && (
-                            <pre className="p-2.5 rounded-md bg-black/80 border border-border text-xs font-mono text-neutral-300 overflow-x-auto leading-relaxed whitespace-pre-wrap">
-                              {f.snippet}
-                            </pre>
+                            <CodeBlock files={[{ filename: `${f.file}:${f.line}`, code: f.snippet, language: languageOf(f.file) }]} />
                           )}
 
                           <div className="pt-2 flex items-center justify-end">
@@ -1590,9 +1501,7 @@ export default function DashboardPage() {
                                 )}
 
                                 {rep.diff && (
-                                  <pre className="p-2.5 rounded-md bg-[#070707] border border-border font-mono text-xs text-emerald-200 overflow-x-auto leading-relaxed select-all">
-                                    {rep.diff}
-                                  </pre>
+                                  <CodeBlock files={[{ filename: `${rep.patched_file ?? 'patch'} (diff)`, code: rep.diff, language: 'diff' }]} />
                                 )}
 
                                 {rep.verification_logs && (
@@ -1763,9 +1672,7 @@ export default function DashboardPage() {
             <p className="text-xs text-neutral-400 leading-relaxed">
               Configure your environment with your generated key to begin capturing crashes:
             </p>
-            <div className="bg-black border border-border p-3 rounded-md font-mono text-xs text-neutral-300 select-all">
-              TRIAGE_API_KEY=tk_live_...
-            </div>
+            <CodeBlock files={[{ filename: '.env', code: 'TRIAGE_API_KEY=tk_live_...', language: 'bash' }]} />
           </section>
         )}
       </ProjectShell>
@@ -1970,9 +1877,10 @@ export default function DashboardPage() {
                       AST-Scoped Code Slice
                     </div>
                     {selectedIncidentContext.code_slice ? (
-                      <pre className="p-3.5 rounded-lg bg-black border border-border font-mono text-xs text-neutral-200 overflow-x-auto leading-relaxed">
-                        {selectedIncidentContext.code_slice}
-                      </pre>
+                      <SourceSlice
+                        file={selectedIncidentContext.matched_file}
+                        slice={selectedIncidentContext.code_slice}
+                      />
                     ) : (
                       <div className="p-4 rounded-lg border border-dashed border-[#333] text-neutral-400 text-center">
                         No matching source available. Push your codebase with <code className="text-neutral-300">npx triage push</code>.
@@ -1986,9 +1894,11 @@ export default function DashboardPage() {
                       <div className="text-xs uppercase tracking-wider text-neutral-400 font-semibold">
                         File Imports ({selectedIncidentContext.imports.length})
                       </div>
-                      <pre className="p-3 rounded-lg bg-black/60 border border-border font-mono text-xs text-neutral-400 overflow-x-auto leading-relaxed">
-                        {selectedIncidentContext.imports.join('\n')}
-                      </pre>
+                      <CodeBlock files={[{
+                        filename: 'Imports',
+                        code: selectedIncidentContext.imports.join('\n'),
+                        language: languageOf(selectedIncidentContext.matched_file),
+                      }]} />
                     </div>
                   )}
 
@@ -2017,9 +1927,7 @@ export default function DashboardPage() {
                     <div className="text-xs uppercase tracking-wider text-neutral-400 font-semibold">
                       Stack Trace
                     </div>
-                    <pre className="p-3 rounded-lg bg-black/60 border border-border font-mono text-xs text-neutral-400 overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-40">
-                      {selectedIncidentContext.stack}
-                    </pre>
+                    <CodeBlock files={[{ filename: 'Stack trace', code: selectedIncidentContext.stack, language: 'log' }]} />
                   </div>
 
                   {/* AI repair proposal */}
@@ -2103,17 +2011,9 @@ export default function DashboardPage() {
                                       className="bg-emerald-500/20 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-500/30 text-xs px-2.5 py-1 rounded-md"
                                     />
                                   )}
-                                  <CopyButton
-                                    key={`diff-${repairAttempt.id}`}
-                                    text={repairAttempt.diff}
-                                    label="Copy Diff"
-                                    className="btn-outline text-xs px-2.5 py-1 hover:bg-neutral-900"
-                                  />
                                 </div>
                               </div>
-                              <pre className="p-3 rounded-md bg-[#070707] border border-border font-mono text-xs text-emerald-200 overflow-x-auto leading-relaxed select-all">
-                                {repairAttempt.diff}
-                              </pre>
+                              <CodeBlock files={[{ filename: `${repairAttempt.patched_file ?? 'patch'} (diff)`, code: repairAttempt.diff, language: 'diff' }]} />
                             </div>
                           )
                         })()}

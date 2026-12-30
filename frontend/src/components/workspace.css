@@ -42,7 +42,7 @@
 .switcher { display: flex; align-items: center; min-width: 0; position: relative; }
 .switcher::before { content: ''; height: 22px; width: 1px; transform: rotate(23deg); background: #393939; margin-right: 16px; }
 .switcher select { appearance: none; min-width: 0; max-width: 28vw; padding: 8px 32px 8px 10px; font-weight: 500; }
-.switcher svg { position: absolute; right: 8px; pointer-events: none; color: var(--color-muted); }
+.switcher svg { position: absolute; right: 8px; pointer-events: none; color: var(--color-muted-foreground); }
 .rail {
   position: sticky;
   top: var(--bar);
@@ -52,7 +52,7 @@
   border-right: 1px solid var(--color-border);
   background: #060606;
 }
-.rail-head { display: flex; align-items: center; justify-content: space-between; padding-left: 12px; color: var(--color-muted); font-size: 13px; margin-bottom: 12px; }
+.rail-head { display: flex; align-items: center; justify-content: space-between; padding-left: 12px; color: var(--color-muted-foreground); font-size: 13px; margin-bottom: 12px; }
 .console nav { display: grid; gap: 4px; }
 .console nav button, .sign-out {
   display: flex;
@@ -73,7 +73,7 @@
 .collapsed .rail-head { padding: 0; justify-content: center; }
 
 .workspace { min-width: 0; padding: 24px clamp(24px, 3vw, 56px) 56px; overflow-wrap: anywhere; }
-.crumbs { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-muted); }
+.crumbs { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-muted-foreground); }
 .crumbs span { max-width: 50%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #ddd; }
 .workspace h1 { font-weight: 600; letter-spacing: -.04em; font-size: clamp(24px, 2vw, 30px); margin: 12px 0 22px; }
 .workspace > section { margin-top: 24px; }

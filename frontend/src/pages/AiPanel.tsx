@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { isAxiosError } from 'axios'
+import { Checkbox } from '@/components/ui/motion-checkbox'
 import { projectApi, type AiSettings, type ModelSelection, type Project } from '../lib/api'
 
 const providerNames: Record<string, string> = { openai: 'OpenAI', gemini: 'Gemini' }
@@ -91,8 +92,8 @@ export function AiPanel({ project, saveModels }: {
             change={embedding_model => setDraft({ ...draft, embedding_model })} />
         </div>
         <label className="flex gap-3 rounded-lg border border-border p-4">
-          <input type="checkbox" className="mt-1 self-start accent-violet-500" checked={draft.auto_index}
-            onChange={e => setDraft({ ...draft, auto_index: e.target.checked })} />
+          <Checkbox className="mt-1" checked={draft.auto_index}
+            onCheckedChange={checked => setDraft({ ...draft, auto_index: checked === true })} />
           <span>
             <strong className="block mb-1">Automatically index snapshot documentation</strong>
             <span className="text-neutral-300">

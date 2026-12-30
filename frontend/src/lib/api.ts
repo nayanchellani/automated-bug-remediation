@@ -161,6 +161,7 @@ export interface Dependency {
   version: string | null
   is_dev: boolean
   source_file: string
+  kind: 'registry' | 'local'
 }
 
 export interface VulnerabilityOut {

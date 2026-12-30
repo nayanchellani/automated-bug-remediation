@@ -22,6 +22,11 @@ export default function SignupPage() {
       return
     }
 
+    if (password.length < 8) {
+      setError('Use a password with at least 8 characters.')
+      return
+    }
+
     setLoading(true)
     try {
       await authApi.register({ email, password })

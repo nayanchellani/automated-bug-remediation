@@ -8,6 +8,7 @@ type Props = {
   text: string
   label: string
   className: string
+  iconOnly?: boolean
 }
 
 // Module level, so React runs it once on mount and later renders do not take focus again
@@ -17,7 +18,7 @@ function focusAndSelect(field: HTMLTextAreaElement | null) {
 }
 
 /** Place it in a wrapping flex row: after a failed copy, a full-width field with the text follows the button. */
-export function CopyButton({ id, text, label, className }: Props) {
+export function CopyButton({ id, text, label, className, iconOnly }: Props) {
   const [result, setResult] = useState<'copied' | 'failed' | null>(null)
 
   useEffect(() => {
@@ -37,10 +38,10 @@ export function CopyButton({ id, text, label, className }: Props) {
     <>
       <button id={id} type="button" onClick={handleCopy} className={`${className} flex items-center gap-1.5 shrink-0`}>
         <Icon className="w-3.5 h-3.5" />
-        <span aria-live="polite">{result === 'copied' ? 'Copied!' : label}</span>
+        <span aria-live="polite" className={iconOnly ? 'sr-only' : undefined}>{result === 'copied' ? 'Copied!' : label}</span>
       </button>
       {result === 'failed' && (
-        <div className="basis-full min-w-0 space-y-2">
+        <div className={`basis-full min-w-0 space-y-2 ${iconOnly ? 'p-3' : ''}`}>
           <p role="alert" className="text-xs text-red-300">
             Your browser blocked copying. The text is selected below: press Ctrl+C, or Cmd+C on a Mac.
           </p>
