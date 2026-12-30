@@ -5,6 +5,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 
 import httpx
 from cvss import CVSS2, CVSS3, CVSS4
@@ -13,6 +14,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version as PythonVersion
 from semantic_version import Version as SemVer
 
+from app.core.manifest_parser import MAX_MANIFEST_BYTES
 from app.models.dependency import Dependency
 
 logger = logging.getLogger(__name__)
@@ -181,21 +183,69 @@ async def _detail(client, identifier, deps) -> tuple[list[OSVVuln], bool]:
                 for dep in deps], False
 
 
-async def batch_query(deps: list[Dependency]) -> AuditResult:
+def _files(paths) -> str:
+    paths = sorted(paths)
+    return ", ".join(paths[:3]) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
+
+
+def _coverage_warnings(deps, skipped, tree) -> list[str]:
+    """Say which packages were not checked, why, and what to do about it."""
+    warnings = []
+    npm = [dep for dep in skipped if dep.ecosystem == "npm"]
+    python = [dep for dep in skipped if dep.ecosystem != "npm"]
+    if npm:
+        warnings.append(
+            f"{len(npm)} npm package(s) were not checked because no exact version is known "
+            f"({_files({dep.source_file for dep in npm})}). Commit an up-to-date package-lock.json "
+            "or pnpm-lock.yaml and push again.")
+    if python:
+        warnings.append(
+            f"{len(python)} Python package(s) were not checked because they have no exact version "
+            f"({_files({dep.source_file for dep in python})}). Pin them with == and push again.")
+
+    direct_only = {dep.source_file for dep in deps
+                   if dep.kind != "local" and PurePosixPath(dep.source_file or "").name == "package.json"}
+    if direct_only:
+        warnings.append(f"Only direct dependencies were read from {_files(direct_only)}. "
+                        "Transitive packages were NOT checked.")
+        sizes = {entry["path"]: entry.get("size", 0) for entry in tree}
+        folders = {folder for path in direct_only for folder in PurePosixPath(path).parents}
+        for name in ("yarn.lock", "bun.lock", "bun.lockb"):
+            found = [path for path in sizes if PurePosixPath(path).name == name
+                     and PurePosixPath(path).parent in folders]
+            if found:
+                warnings.append(f"{_files(found)} was found, but {name} is not supported yet.")
+        read = {dep.source_file for dep in deps}
+        unread = [path for path in sizes if PurePosixPath(path).name in ("package-lock.json", "pnpm-lock.yaml")
+                  and PurePosixPath(path).parent in folders and path not in read]
+        large = [path for path in unread if sizes[path] >= MAX_MANIFEST_BYTES]
+        broken = [path for path in unread if path not in large]
+        if large:
+            warnings.append(f"{_files(large)} was ignored because it is over 5 MB.")
+        if broken:
+            warnings.append(f"{_files(broken)} could not be used. It is invalid, does not list these "
+                            "packages, or was written by pnpm 7 or older.")
+    return warnings
+
+
+async def batch_query(deps: list[Dependency], tree: list[dict] | None = None) -> AuditResult:
     unique = {}
-    skipped = 0
+    skipped = []
     for dep in deps:
+        if dep.kind == "local":
+            continue
         try:
             if not dep.version or dep.ecosystem not in ("npm", "PyPI"):
                 raise ValueError("No supported pin")
             _version(dep.ecosystem, dep.version)
         except ValueError:
-            skipped += 1
+            skipped.append(dep)
             continue
         unique[dep.ecosystem, _name(dep.ecosystem, dep.name), dep.version] = dep
 
     if not unique:
-        return AuditResult([], "partial", "No exact npm or PyPI versions available for audit.")
+        return AuditResult([], "partial", " ".join(
+            ["No exact npm or PyPI versions available for audit."] + _coverage_warnings(deps, skipped, tree or [])))
 
     pinned = list(unique.values())
     matches = {}
@@ -215,9 +265,7 @@ async def batch_query(deps: list[Dependency]) -> AuditResult:
                 findings.extend(rows)
                 missing += int(not complete)
 
-    warnings = []
-    if skipped:
-        warnings.append(f"Skipped {skipped} dependencies without supported exact versions.")
+    warnings = _coverage_warnings(deps, skipped, tree or [])
     if failed:
         warnings.append(f"OSV queries incomplete for {failed} dependencies.")
     if missing:

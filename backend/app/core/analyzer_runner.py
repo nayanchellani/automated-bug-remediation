@@ -60,11 +60,11 @@ def _extract_analyzable(archive_path: str, dest: str) -> None:
                 out.write(src.read())
 
 
-def run_analysis(archive_path: str) -> tuple[int, list[dict[str, Any]]]:
+def run_analysis(archive_path: str) -> tuple[int, list[dict[str, Any]], str | None]:
     """
     Extracts analyzable files from the snapshot zip into a temp dir and runs the
     Node analyzer on them. Blocking: call via asyncio.to_thread.
-    Returns (files_analyzed, findings).
+    Returns (files_analyzed, findings, warning). The warning is set when findings were cut off.
     """
     if not os.path.exists(ANALYZER_SCRIPT):
         raise AnalyzerError(f"Analyzer script not found at {ANALYZER_SCRIPT}")
@@ -98,4 +98,8 @@ def run_analysis(archive_path: str) -> tuple[int, list[dict[str, Any]]]:
     except (ValueError, KeyError, TypeError) as exc:
         raise AnalyzerError("Analyzer returned invalid output") from exc
 
-    return files_analyzed, findings[:MAX_FINDINGS]
+    warning = None
+    if data.get("truncated") or len(findings) > MAX_FINDINGS:
+        warning = ("Some findings are not shown: a file has more than 50 or the project has more than "
+                   f"{MAX_FINDINGS:,}. Fix the listed ones and scan again.")
+    return files_analyzed, findings[:MAX_FINDINGS], warning

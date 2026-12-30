@@ -24,7 +24,7 @@ Each row links to an implementation entry point. In the [39-page PDF](docs/archi
 | --- | --- | --- |
 | 1. [Authentication and project ownership](backend/app/services/user_service.py) | Hashes passwords with Argon2. Creates the user and default project atomically. [Owner checks](backend/app/api/deps.py) restrict access. The [client](frontend/src/lib/api.ts) shares refresh requests when access tokens expire. | 3–4 |
 | 2. [Error capture and incident grouping](backend/app/api/routers/ingest.py) | Uses the first application frame or a normalized message, adds the release to the fingerprint and increments the incident count with a PostgreSQL upsert. | 5–6 |
-| 3. [Snapshots and dependency inventory](backend/app/api/routers/snapshots.py) | Validates and rebuilds ZIPs, retains three snapshots and [parses manifests](backend/app/core/manifest_parser.py). A usable npm lockfile wins in its own directory. | 7–8 |
+| 3. [Snapshots and dependency inventory](backend/app/api/routers/snapshots.py) | Validates and rebuilds ZIPs, retains three snapshots and [parses manifests](backend/app/core/manifest_parser.py). A usable npm or pnpm lockfile wins in its own directory and workspace folders. | 7–8 |
 | 4. [Dependency vulnerability audits](backend/app/core/osv.py) | Queries exact npm and PyPI versions, follows [OSV batch pagination](https://google.github.io/osv.dev/post-v1-querybatch/) and loads [advisory details](https://google.github.io/osv.dev/get-v1-vulns/) for severity and affected version ranges. | 9–10 |
 | 5. [Static code analysis](backend/analyzer/analyze.mjs) | Parses JS, JSX, TS, TSX and JSON. Checks syntax and selected rules such as undefined names and unreachable code. | 11–12 |
 | 6. [Scan orchestration and scoring](backend/app/core/orchestrator.py) | Runs the audit and analyzer concurrently on one snapshot. Streams progress through server-sent events. Withholds the score when a stage fails or coverage is partial. | 13–14 |
@@ -48,6 +48,20 @@ For an existing PostgreSQL volume, keep the current role and database names. [Po
 ```powershell
 docker compose up -d --build
 ```
+
+### Ports and network access
+
+If a port is taken, for example by another Vite app or a local PostgreSQL, set it in the root `.env` and run the command again.
+
+| Variable | Default | Service |
+| --- | --- | --- |
+| `DASHBOARD_PORT` | 5173 | Dashboard. The API trusts `http://localhost:DASHBOARD_PORT` automatically |
+| `API_PORT` | 8000 | API. The dashboard uses it automatically. Update `TRIAGE_URL` and the SDK endpoint in your apps |
+| `POSTGRES_PORT` | 5432 | Development database |
+| `TEST_POSTGRES_PORT` | 5433 | Test database |
+| `BIND_ADDRESS` | 127.0.0.1 | Address for the dashboard and API |
+
+All ports are open to this machine only. Set `BIND_ADDRESS=0.0.0.0` to reach the dashboard and API from your network, and only on a network you trust: traffic is not encrypted. The dashboard then also needs its address in `CORS_ORIGINS`, and a frontend build with a matching `VITE_API_BASE_URL`. If `CORS_ORIGINS` is set in `backend/.env`, it replaces the automatic dashboard origin.
 
 The API runs Alembic migrations on startup. Check [API health](http://localhost:8000/health) for `{"status":"ok"}`. Visit [the dashboard](http://localhost:5173) or [API docs](http://localhost:8000/docs). This Compose file uses local development defaults. Keep the service private.
 
@@ -102,7 +116,7 @@ try {
 
 | Repair status | What to do |
 | --- | --- |
-| `static_passed` | Review the change and run tests. Python compilation checks syntax only. JS-family verification compares diagnostics before and after the edit. |
+| `static_passed` | Review the change and run tests. Python checks cover syntax and new undefined names. JS-family verification compares diagnostics before and after the edit. |
 | `unverified` | The checker did not establish a result. Check file support, size limits and analyzer availability before relying on the diff. |
 | `failed` | Read the error and verification details. Check the snapshot, provider access or rejected edits before trying again. |
 

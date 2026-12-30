@@ -29,7 +29,7 @@ def test_local_lock_precedence_and_extras():
 
 
 def dep(version="1.2.0"):
-    return Dependency(ecosystem="npm", name="lib", version=version)
+    return Dependency(ecosystem="npm", name="lib", version=version, source_file="package.json")
 
 
 def affected(name, ecosystem="npm"):
@@ -84,7 +84,7 @@ async def test_pages_deduplication_and_missing_detail():
         result = await batch_query([dep(), dep(), dep("1.0.0"), dep("^3")])
     assert len(requests) == 4
     assert result.status == "partial"
-    assert "Skipped 1" in result.error
+    assert "1 npm package(s) were not checked because no exact version is known (package.json)" in result.error
     assert [(v.osv_id, v.fixed_version) for v in result.vulns] == [
         ("A", "1.10.0"), ("A", None), ("B", None),
     ]
@@ -112,7 +112,7 @@ async def test_partial_scan_has_no_score():
     db.commit = AsyncMock()
     result = AuditResult([], "partial", "Skipped unpinned dependencies.")
     with patch("app.core.orchestrator.batch_query", return_value=result), patch(
-        "app.core.orchestrator.run_analysis", return_value=(1, [])
+        "app.core.orchestrator.run_analysis", return_value=(1, [], None)
     ):
         frames = [frame async for frame in run_orchestrated_scan_stream(1, Snapshot(id="s"), db)]
     final = json.loads(frames[-1].split("data: ")[1])

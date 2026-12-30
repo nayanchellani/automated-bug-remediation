@@ -1,16 +1,27 @@
 from datetime import datetime
 from typing import Literal, List, Optional
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 from app.schemas.scan import FindingOut
 from app.schemas.rag import RagSearchHitOut
 
-class Frame(BaseModel):
+MAX_INT = 2**31 - 1  # PostgreSQL integer
+
+
+class StorableText(BaseModel):
+    @field_validator("*", mode="before")
+    @classmethod
+    def replace_nul(cls, value):
+        """PostgreSQL text cannot store NUL. Replace it as the SDKs do instead of failing."""
+        return value.replace("\0", "\ufffd") if isinstance(value, str) else value
+
+
+class Frame(StorableText):
     file: str = Field(max_length=500)
-    line: int | None = None
+    line: int | None = Field(None, ge=0, le=MAX_INT)
     function: str | None = Field(None, max_length=200)
     in_app: bool = True
 
-class ErrorIn(BaseModel):
+class ErrorIn(StorableText):
     name: str = Field(max_length=200)
     message: str = Field(max_length=2000)
     stack: str = Field(max_length=16000)

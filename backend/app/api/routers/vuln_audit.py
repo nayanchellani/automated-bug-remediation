@@ -81,7 +81,7 @@ async def run_vuln_audit(
     await db.flush()   # get audit.id before inserting vulns
 
     try:
-        result = await batch_query(list(deps))
+        result = await batch_query(list(deps), snapshot.tree)
     except Exception:
         logger.exception("OSV audit failed")
         result = AuditResult([], "failed", "OSV audit failed.")

@@ -1,6 +1,7 @@
 """LangGraph repair generation and static checks only."""
 from __future__ import annotations
 
+import ast
 import asyncio
 import difflib
 import json
@@ -8,10 +9,13 @@ import logging
 import os
 import subprocess
 import tempfile
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, TypedDict
 
 from langgraph.graph import START, END, StateGraph
+from pyflakes.checker import Checker
+from pyflakes.messages import UndefinedLocal, UndefinedName
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -63,16 +67,38 @@ def _new_findings(original, patched, before, after, rule, target_line):
             or identity(item, item["line"]) not in existing]
 
 
+def _undefined_names(code: str) -> Counter:
+    messages = Checker(ast.parse(code)).messages
+    return Counter(str(item.message_args[0]) for item in messages if isinstance(item, (UndefinedName, UndefinedLocal)))
+
+
+def _verify_python(original: str, patched_code: str) -> tuple[str, str]:
+    try:
+        compile(patched_code, "<patch>", "exec")
+    except (SyntaxError, ValueError, OverflowError) as exc:
+        return "failed", f"Python syntax error at line {getattr(exc, 'lineno', '?')}."
+    except (RecursionError, MemoryError):
+        return "unverified", "The file is too complex to check."
+    try:
+        after = _undefined_names(patched_code)
+    except Exception:
+        logger.warning("Python name check failed", exc_info=True)
+        return "unverified", "Python syntax passed. The undefined name check could not complete."
+    try:
+        before = _undefined_names(original)
+    except Exception:  # the original may be the file with the syntax error
+        before = Counter()
+    if new := sorted(after - before):
+        return "failed", "Undefined Python names in the patch: " + ", ".join(new[:10])
+    return "static_passed", "Python syntax and undefined name checks passed. Runtime behavior untested."
+
+
 def verify_patched_code(file_path: str, patched_code: str, rule: str | None = None, *,
                         original: str = "", target_line: int | None = None) -> tuple[str, str]:
     """Parse only. Never import, install or run uploaded code."""
     ext = os.path.splitext(file_path)[1].lower()
     if ext == ".py":
-        try:
-            compile(patched_code, "<patch>", "exec")
-        except (SyntaxError, ValueError, OverflowError) as exc:
-            return "failed", f"Python syntax error at line {getattr(exc, 'lineno', '?')}."
-        return "static_passed", "Python syntax passed. Runtime behavior untested."
+        return _verify_python(original, patched_code)
     if ext not in JS_TS_EXTENSIONS:
         return "unverified", "No static checker for this file type."
     if not os.path.isfile(ANALYZER_SCRIPT) or not os.path.isdir(os.path.join(ANALYZER_DIR, "node_modules")):

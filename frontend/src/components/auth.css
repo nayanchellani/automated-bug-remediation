@@ -28,7 +28,7 @@
   font: 12px var(--font-mono);
   letter-spacing: .1em;
   text-transform: uppercase;
-  color: var(--color-muted);
+  color: var(--color-muted-foreground);
   margin-bottom: 32px;
 }
 .workflow li {
@@ -47,7 +47,7 @@
   color: #ccc;
   animation: trace-step 1.2s ease both;
 }
-.workflow li span { margin-left: auto; font: 12px var(--font-mono); color: var(--color-muted); }
+.workflow li span { margin-left: auto; font: 12px var(--font-mono); color: var(--color-muted-foreground); }
 .workflow li + li { margin-top: 44px; }
 .workflow li:nth-child(even) { margin-left: 32%; }
 .workflow li::before, .workflow li::after {

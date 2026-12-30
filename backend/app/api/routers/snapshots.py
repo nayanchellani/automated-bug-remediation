@@ -19,7 +19,7 @@ from app.models.snapshot import Snapshot
 from app.models.error_event import ErrorEvent
 from app.models.dependency import Dependency
 from app.schemas.snapshot import SnapshotOut, SnapshotListItem, SnapshotSummary, DependencyOut
-from app.core.manifest_parser import parse_manifests
+from app.core.manifest_parser import MANIFEST_NAMES, MAX_MANIFEST_BYTES, parse_manifests
 from app.core.index_jobs import enqueue, ensure_index
 from app.core.rag import clean_cache
 
@@ -68,7 +68,7 @@ def _filter_archive(data: bytes):
                 output.writestr(zipfile.ZipInfo(path), content, compress_type=zipfile.ZIP_DEFLATED)
                 tree.append({"path": path, "size": len(content)})
                 total_uncompressed_bytes += len(content)
-                if p.name in {"package.json", "package-lock.json", "requirements.txt"} and len(content) < 5_000_000:
+                if p.name in MANIFEST_NAMES and len(content) < MAX_MANIFEST_BYTES:
                     manifests[path] = content.decode("utf-8", "ignore")
     except (RuntimeError, ValueError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
         raise HTTPException(422, "Invalid archive entry") from exc
@@ -94,7 +94,7 @@ async def upload_snapshot(
 
     data, archive_sha, tree, manifests, total_uncompressed_bytes = await run_in_threadpool(_filter_archive, data)
     # 5. Parse dependencies server-side
-    parsed_deps = parse_manifests(manifests)
+    parsed_deps = await run_in_threadpool(parse_manifests, manifests)
 
     # 6. Save archive safely to storage directory
     project_storage = os.path.join(STORAGE_DIR, str(project.id))
@@ -127,6 +127,7 @@ async def upload_snapshot(
             version=dep_data["version"],
             is_dev=dep_data["is_dev"],
             source_file=dep_data["source_file"],
+            kind=dep_data["kind"],
         )
         db.add(dep)
 

@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
       POSTGRES_DB: "${POSTGRES_DB:?Set POSTGRES_DB in .env}"
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -22,7 +22,7 @@ services:
       POSTGRES_PASSWORD: "${TEST_POSTGRES_PASSWORD:?Set TEST_POSTGRES_PASSWORD in .env}"
       POSTGRES_DB: "${TEST_POSTGRES_DB:?Set TEST_POSTGRES_DB in .env}"
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${TEST_POSTGRES_PORT:-5433}:5432"
     tmpfs:
       - /var/lib/postgresql/data
 
@@ -31,11 +31,13 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     ports:
-      - "8000:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8000}:8000"
     env_file:
       - ./backend/.env
     environment:
       POSTGRES_HOST: db
+      # Trusted dashboard origin, unless CORS_ORIGINS is set in backend/.env
+      DASHBOARD_PORT: "${DASHBOARD_PORT:-5173}"
       POSTGRES_USER: "${POSTGRES_USER:?Set POSTGRES_USER in .env}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
       POSTGRES_DB: "${POSTGRES_DB:?Set POSTGRES_DB in .env}"
@@ -53,9 +55,9 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     ports:
-      - "5173:5173"
+      - "${BIND_ADDRESS:-127.0.0.1}:${DASHBOARD_PORT:-5173}:5173"
     environment:
-      - VITE_API_BASE_URL=http://localhost:8000
+      - VITE_API_BASE_URL=http://localhost:${API_PORT:-8000}
       - CHOKIDAR_USEPOLLING=true
     volumes:
       - ./frontend/src:/app/src

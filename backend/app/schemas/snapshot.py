@@ -29,5 +29,6 @@ class DependencyOut(BaseModel):
     version: Optional[str] = None
     is_dev: bool
     source_file: str
+    kind: str
 
     model_config = ConfigDict(from_attributes=True)

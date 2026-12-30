@@ -120,23 +120,23 @@ async def run_orchestrated_scan_stream(
 
     async def _do_osv() -> AuditResult:
         try:
-            return await batch_query(deps)
+            return await batch_query(deps, snapshot.tree)
         except Exception as exc:
             logger.warning("OSV audit failed during orchestration: %s", exc)
             return AuditResult([], "failed", "OSV audit failed.")
 
-    async def _do_static() -> tuple[int, List[Dict[str, Any]], str | None]:
+    async def _do_static() -> tuple[int, List[Dict[str, Any]], str | None, str | None]:
         try:
-            files_cnt, findings = await asyncio.to_thread(run_analysis, snapshot.archive_path)
-            return files_cnt, findings, None
+            files_cnt, findings, warning = await asyncio.to_thread(run_analysis, snapshot.archive_path)
+            return files_cnt, findings, None, warning
         except AnalyzerError as exc:
             logger.warning("Static analysis failed during orchestration: %s", exc)
-            return 0, [], str(exc) or "Static analysis failed."
+            return 0, [], str(exc) or "Static analysis failed.", None
         except Exception as exc:
             logger.warning("Unexpected static analysis error: %s", exc)
-            return 0, [], str(exc) or "Static analysis failed."
+            return 0, [], str(exc) or "Static analysis failed.", None
 
-    audit_result, (files_analyzed, raw_findings, static_err) = await asyncio.gather(
+    audit_result, (files_analyzed, raw_findings, static_err, static_warning) = await asyncio.gather(
         _do_osv(),
         _do_static(),
     )
@@ -188,7 +188,7 @@ async def run_orchestrated_scan_stream(
         finished_at=datetime.now(timezone.utc),
         files_analyzed=files_analyzed,
         finding_count=len(raw_findings),
-        error=static_err,
+        error=static_err or static_warning,
     )
     db.add(static_scan)
     await db.flush()
@@ -212,10 +212,10 @@ async def run_orchestrated_scan_stream(
     yield _sse_event("stage_complete", {
         "orchestration_id": orch.id,
         "stage": "static_analysis",
-        "status": static_scan.status,
+        "status": "partial" if static_warning else static_scan.status,
         "files_analyzed": files_analyzed,
         "found": len(raw_findings),
-        "error": static_err,
+        "error": static_err or static_warning,
     })
 
     # Stage 3: Validation & Health Scoring
@@ -226,7 +226,7 @@ async def run_orchestrated_scan_stream(
         "message": "Normalizing findings and computing health score...",
     })
 
-    complete = audit_result.status == "completed" and not static_err
+    complete = audit_result.status == "completed" and not static_err and not static_warning
     health_score = calculate_health_score(osv_vulns, raw_findings) if complete else None
     total_findings = len(osv_vulns) + len(raw_findings)
 
@@ -237,23 +237,18 @@ async def run_orchestrated_scan_stream(
     orch.current_stage = "completed"
     orch.finished_at = datetime.now(timezone.utc)
 
-    errors = [f"{stage}: {err}" for stage, err in (("OSV", osv_err), ("Static", static_err)) if err]
+    errors = [f"{stage}: {err}" for stage, err in (("OSV", osv_err), ("Static", static_err or static_warning)) if err]
     orch.error = " | ".join(errors) or None
     if audit_result.status == "failed" and static_err:
         orch.status = "failed"
     else:
         orch.status = "completed" if complete else "partial"
 
-    # Prune older orchestrated scans
-    old_res = await db.execute(
-        select(OrchestratedScan.id)
-        .where(OrchestratedScan.project_id == project_id)
-        .order_by(OrchestratedScan.started_at.desc())
-        .offset(MAX_ORCHESTRATED_SCANS)
-    )
-    old_ids = old_res.scalars().all()
-    if old_ids:
-        await db.execute(delete(OrchestratedScan).where(OrchestratedScan.id.in_(old_ids)))
+    # Prune older runs together with the audits and scans they created
+    for model in (OrchestratedScan, VulnAudit, Scan):
+        recent = (select(model.id).where(model.project_id == project_id)
+                  .order_by(model.started_at.desc()).limit(MAX_ORCHESTRATED_SCANS))
+        await db.execute(delete(model).where(model.project_id == project_id, model.id.not_in(recent)))
 
     await db.commit()
 

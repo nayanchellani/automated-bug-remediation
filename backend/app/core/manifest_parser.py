@@ -3,10 +3,23 @@ import json
 import re
 from pathlib import PurePosixPath
 
+import yaml
 from packaging.requirements import InvalidRequirement, Requirement
 from semantic_version import Version
 
-Entry = tuple[str, str, str | None, bool, str]
+# ecosystem, name, exact version, dev only, source file, kind
+Entry = tuple[str, str, str | None, bool, str, str]
+
+MANIFEST_NAMES = {"package.json", "package-lock.json", "pnpm-lock.yaml", "requirements.txt"}
+MAX_MANIFEST_BYTES = 5_000_000
+MAX_YAML_EVENTS = 2_000_000
+MAX_YAML_DEPTH = 50
+LOCAL_PREFIXES = ("file:", "link:", "workspace:", "portal:")
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def _kind(spec) -> str:
+    return "local" if isinstance(spec, str) and spec.startswith(LOCAL_PREFIXES) else "registry"
 
 
 def _object(value) -> dict:
@@ -33,7 +46,7 @@ def _npm_pin(value) -> str | None:
 def parse_package_json(path: str, text: str) -> list[Entry]:
     data = _load(text)
     return [
-        ("npm", name, _npm_pin(spec), group == "devDependencies", path)
+        ("npm", name, _npm_pin(spec), group == "devDependencies", path, _kind(spec))
         for group in ("dependencies", "optionalDependencies", "devDependencies")
         for name, spec in _object(data.get(group)).items()
     ]
@@ -43,9 +56,11 @@ def parse_package_lock(path: str, text: str) -> list[Entry]:
     data = _load(text)
     results = []
     for key, meta in _object(data.get("packages")).items():
-        if "node_modules/" in key and isinstance(meta, dict) and not meta.get("link"):
+        if "node_modules/" in key and isinstance(meta, dict):
             name = meta.get("name") or key.rsplit("node_modules/", 1)[1]
-            results.append(("npm", str(name), _npm_pin(meta.get("version")), bool(meta.get("dev")), path))
+            kind = "local" if meta.get("link") else _kind(meta.get("resolved"))
+            version = None if kind == "local" else _npm_pin(meta.get("version"))
+            results.append(("npm", str(name), version, bool(meta.get("dev")), path, kind))
     if results:
         return results
 
@@ -54,9 +69,112 @@ def parse_package_lock(path: str, text: str) -> list[Entry]:
     while pending:
         for name, meta in _object(pending.pop().get("dependencies")).items():
             if isinstance(meta, dict):
-                results.append(("npm", name, _npm_pin(meta.get("version")), bool(meta.get("dev")), path))
+                version = meta.get("version")
+                results.append(("npm", name, _npm_pin(version), bool(meta.get("dev")), path, _kind(version)))
                 pending.append(meta)
     return results
+
+
+def _yaml_documents(text: str) -> list:
+    """Load plain YAML from an untrusted file. Every scalar stays a string.
+
+    Aliases are rejected, so a small file cannot expand into a huge structure. Building from
+    events keeps nesting off the Python stack and never constructs tagged objects.
+    """
+    documents = []
+    stack = []  # [container, pending mapping key]
+
+    def attach(value):
+        if not stack:
+            documents.append(value)
+        elif isinstance(stack[-1][0], list):
+            stack[-1][0].append(value)
+        elif stack[-1][1] is None:
+            if not isinstance(value, str):
+                raise ValueError("Unsupported mapping key")
+            stack[-1][1] = value
+        else:
+            stack[-1][0][stack[-1][1]] = value
+            stack[-1][1] = None
+
+    for count, event in enumerate(yaml.parse(text, Loader=_YAML_LOADER)):
+        if count > MAX_YAML_EVENTS or len(stack) > MAX_YAML_DEPTH:
+            raise ValueError("YAML is too large or too deeply nested")
+        if isinstance(event, yaml.AliasEvent):
+            raise ValueError("YAML aliases are not supported")
+        if isinstance(event, yaml.ScalarEvent):
+            attach(event.value)
+        elif isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+            value = {} if isinstance(event, yaml.MappingStartEvent) else []
+            attach(value)
+            stack.append([value, None])
+        elif isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+            stack.pop()
+    return documents
+
+
+def _pnpm_key(name: str, version: str) -> str:
+    """Key of a resolved dependency. Aliases already hold the full key, such as other@1.0.0."""
+    version = version.removeprefix("/")
+    head = version.split("(", 1)[0]
+    if "://" not in head and "@" in head[1:]:
+        return version
+    return f"{name}@{version}"
+
+
+def parse_pnpm_lock(path: str, text: str) -> tuple[list[Entry], set[str]]:
+    """Read pnpm lockfile versions 6 and 9. Returns entries and the workspace folders covered."""
+    results = {}
+    folders = set()
+    try:
+        documents = _yaml_documents(text)
+    except (yaml.YAMLError, ValueError):
+        return [], set()
+    for data in map(_object, documents):
+        if str(data.get("lockfileVersion", "")).split(".")[0] not in ("6", "9"):
+            continue
+        # Version 6 keys start with "/" and keep dependencies in packages. Version 9 uses snapshots.
+        graph = {key.removeprefix("/"): _object(meta)
+                 for key, meta in _object(data.get("snapshots") or data.get("packages")).items()}
+        # A single project in version 6 has no importers and lists its dependencies at the root.
+        importers = _object(data.get("importers")) or {".": data}
+        folders.update(importers)
+
+        # Walk production first, so a package is dev only when nothing else reaches it.
+        for dev, groups in ((False, ("dependencies", "optionalDependencies")), (True, ("devDependencies",))):
+            pending = [
+                (name, _object(value).get("version") if isinstance(value, dict) else value)
+                for importer in importers.values() for group in groups
+                for name, value in _object(_object(importer).get(group)).items()
+            ]
+            seen = set()
+            while pending:
+                name, version = pending.pop()
+                if not isinstance(version, str):
+                    continue
+                if _kind(version) == "local":
+                    results.setdefault((name, None, "local"), dev)
+                    if version.startswith("link:"):
+                        continue  # the linked project is an importer of its own
+                key = _pnpm_key(name, version)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if _kind(version) != "local":
+                    package = key.split("(", 1)[0]
+                    at = package.find("@", 1)
+                    if at < 0:
+                        continue
+                    results.setdefault((package[:at], _npm_pin(package[at + 1:]), "registry"), dev)
+                meta = graph.get(key, {})
+                for group in ("dependencies", "optionalDependencies"):
+                    pending.extend(_object(meta.get(group)).items())
+    return [("npm", name, version, dev, path, kind)
+            for (name, version, kind), dev in results.items()], folders
+
+
+def _npm_workspaces(text: str) -> set[str]:
+    return {key for key in _object(_load(text).get("packages")) if key and "node_modules/" not in key}
 
 
 def parse_requirements_txt(path: str, text: str) -> list[Entry]:
@@ -70,36 +188,48 @@ def parse_requirements_txt(path: str, text: str) -> list[Entry]:
         except InvalidRequirement:
             continue
         if req.url:
+            if req.url.startswith("file:"):
+                results.append(("PyPI", req.name, None, False, path, "local"))
             continue
         specs = list(req.specifier)
         version = None
         if len(specs) == 1 and specs[0].operator == "==" and "*" not in specs[0].version:
             version = specs[0].version
-        results.append(("PyPI", req.name, version, False, path))
+        results.append(("PyPI", req.name, version, False, path, "registry"))
     return results
 
 
 def parse_manifests(manifests: dict[str, str]) -> list[dict]:
-    """Prefer usable locks in the same directory and retain distinct installations."""
-    locks = {
-        PurePosixPath(path).parent: parse_package_lock(path, text)
-        for path, text in manifests.items()
-        if PurePosixPath(path).name == "package-lock.json"
-    }
-    unique = {}
+    """Prefer usable locks over package.json, including for workspace members of the lock."""
+    locks = {}
+    covered = set()
     for path, text in manifests.items():
         file = PurePosixPath(path)
         if file.name == "package-lock.json":
-            entries = locks[file.parent]
-        elif file.name == "package.json" and not locks.get(file.parent):
+            entries, folders = parse_package_lock(path, text), _npm_workspaces(text)
+        elif file.name == "pnpm-lock.yaml":
+            entries, folders = parse_pnpm_lock(path, text)
+        else:
+            continue
+        locks[path] = entries
+        if entries:
+            covered.update(file.parent / folder for folder in {".", *folders})
+    unique = {}
+    for path, text in manifests.items():
+        file = PurePosixPath(path)
+        if path in locks:
+            entries = locks[path]
+        elif file.name == "package.json" and file.parent not in covered:
             entries = parse_package_json(path, text)
         elif file.name == "requirements.txt":
             entries = parse_requirements_txt(path, text)
         else:
             continue
-        for ecosystem, name, version, dev, source in entries:
-            key = ecosystem, name, version, source
+        for ecosystem, name, version, dev, source, kind in entries:
+            if "\0" in name or "\0" in (version or ""):
+                continue  # PostgreSQL text cannot store NUL
+            key = ecosystem, name, version, source, kind
             if key not in unique or not dev:
                 unique[key] = dict(ecosystem=ecosystem, name=name, version=version,
-                                   is_dev=dev, source_file=source)
+                                   is_dev=dev, source_file=source, kind=kind)
     return list(unique.values())

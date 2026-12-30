@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* Variants used by the shadcn components in components/ui */
+@custom-variant dark (&:is(.dark *));
+@custom-variant data-checked (&:where([data-state="checked"]));
+@custom-variant data-active (&:where([data-state="active"]));
+@custom-variant data-horizontal (&:where([data-orientation="horizontal"]));
+@custom-variant data-vertical (&:where([data-orientation="vertical"]));
+
 @font-face {
   font-family: Geist;
   src: url("./assets/fonts/Geist-Variable.woff2") format("woff2");
@@ -21,14 +28,26 @@
   --color-surface: #0a0a0a;
   --color-raised: #171717;
   --color-border: #292929;
-  --color-muted: #a1a1a1;
+  --color-muted: #171717;
+  --color-muted-foreground: #a1a1a1;
+  --color-card: #0a0a0a;
+  --color-primary: #fff;
+  --color-primary-foreground: #000;
+  --color-secondary: #171717;
+  --color-secondary-foreground: #fff;
+  --color-accent: #202020;
+  --color-accent-foreground: #fff;
+  --color-destructive: #f87171;
+  --color-input: #525252;
+  --color-ring: #a1a1a1;
   --default-transition-duration: 180ms;
 }
 
 @layer base {
   html { color-scheme: dark; scroll-padding-top: 76px; }
   body { background: var(--color-background); color: var(--color-foreground); -webkit-font-smoothing: antialiased; }
-  button, select { cursor: pointer; min-height: 28px; }
+  button, select { cursor: pointer; }
+  button:not([data-slot]), select { min-height: 28px; }
   button, select, input { border-radius: 6px; transition: background-color 180ms, color 180ms, border-color 180ms; }
   button:disabled { cursor: not-allowed; opacity: .5; }
   .lucide { flex-shrink: 0; stroke-width: 1.65; }
@@ -54,4 +73,11 @@
 html:has(dialog[open]) { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+.dark .shiki, .dark .shiki span {
+  background-color: transparent !important;
+  color: var(--shiki-dark) !important;
+  font-style: var(--shiki-dark-font-style) !important;
+  font-weight: var(--shiki-dark-font-weight) !important;
+  text-decoration: var(--shiki-dark-text-decoration) !important;
 }

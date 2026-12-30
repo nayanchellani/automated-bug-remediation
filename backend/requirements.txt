@@ -35,6 +35,10 @@ cvss==3.6
 packaging==26.3
 semantic-version==2.10.0
 
+# Lockfile parsing and undefined name checks in Python patches
+PyYAML==6.0.5
+pyflakes==4.1.0
+
 # Testing
 pytest==9.1.1
 pytest-asyncio==1.4.0

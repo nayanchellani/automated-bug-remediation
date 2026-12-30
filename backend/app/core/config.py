@@ -36,7 +36,8 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     DATABASE_URL: str = Field(default_factory=postgres_url, repr=False)
     # Comma-separated list of browser origins allowed by CORS
-    CORS_ORIGINS: str = "http://localhost:5173"
+    CORS_ORIGINS: str = Field(
+        default_factory=lambda: f"http://localhost:{os.environ.get('DASHBOARD_PORT') or 5173}")
     INGEST_ORIGINS: str = "http://localhost:3000"
     # Static analyzer (Node). ANALYZER_DIR defaults to backend/analyzer
     ANALYZER_DIR: str | None = None

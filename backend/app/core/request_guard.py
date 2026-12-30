@@ -11,6 +11,7 @@ from app.core.config import settings
 
 ip_limiter = FixedWindowRateLimiter(MemoryStorage())
 ip_limit = RateLimitItemPerMinute(300)
+auth_limit = RateLimitItemPerMinute(20)  # slows password guessing
 
 
 class RequestGuard:
@@ -36,10 +37,13 @@ class RequestGuard:
         origin = headers.get("origin")
         if path.startswith("/auth/") and origin and origin not in self.dashboard:
             return await JSONResponse({"detail": "Origin denied"}, 403)(scope, receive, send)
+        ip = (scope.get("client") or ("unknown",))[0]
+        if path in {"/auth/login", "/auth/register"} and scope["method"] == "POST":
+            if not ip_limiter.hit(auth_limit, "auth", ip):
+                return await JSONResponse({"detail": "Too many attempts. Try again in a minute."}, 429)(scope, receive, send)
         if path not in {"/ingest/error", "/snapshots", "/sdk/validate"}:
             return await self.app(scope, receive, send)
 
-        ip = (scope.get("client") or ("unknown",))[0]
         if not ip_limiter.hit(ip_limit, ip):
             return await JSONResponse({"detail": "Too many requests"}, 429)(scope, receive, send)
         limit = self.upload_limit if path == "/snapshots" else 65536
