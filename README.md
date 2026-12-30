@@ -63,7 +63,7 @@ If a port is taken, for example by another Vite app or a local PostgreSQL, set i
 
 All ports are open to this machine only. Set `BIND_ADDRESS=0.0.0.0` to reach the dashboard and API from your network, and only on a network you trust: traffic is not encrypted. The dashboard then also needs its address in `CORS_ORIGINS`, and a frontend build with a matching `VITE_API_BASE_URL`. If `CORS_ORIGINS` is set in `backend/.env`, it replaces the automatic dashboard origin.
 
-The API runs Alembic migrations on startup. Check [API health](http://localhost:8000/health) for `{"status":"ok"}`. Visit [the dashboard](http://localhost:5173) or [API docs](http://localhost:8000/docs). This Compose file uses local development defaults. Keep the service private.
+The API runs Alembic migrations on startup. See the [migration 015 rollout and rollback notes](CHANGELOG.md#unreleased) before upgrading an existing database. Check [API health](http://localhost:8000/health) for `{"status":"ok"}`. Visit [the dashboard](http://localhost:5173) or [API docs](http://localhost:8000/docs). This Compose file uses local development defaults. Keep the service private.
 
 ## SDK keys and snapshot uploads
 

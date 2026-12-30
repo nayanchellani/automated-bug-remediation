@@ -2,6 +2,22 @@
 
 The local demo now captures browser and server errors, matches them to uploaded source, and shows a Gemini repair in the dashboard. **Verification is static only.** A passing patch still needs human review and runtime tests before anyone applies it.
 
+## 2026-12-30 — PR #7 integration
+
+Integrated @pratyushnakli’s original commits on a separate branch. Preserved the overlapping-copy guard from #6 and resolved the changelog conflict. Added coverage checks for incomplete pnpm graphs, scope-aware TypeScript declarations, Python undefined-name comparisons, safe authentication errors and retention of standalone scans. Archive cleanup failures now reach the server log. Migration 015 stops before narrowing oversized values. See [rollback guidance](CHANGELOG.md#unreleased).
+
+Retained the keyboard file tree and highlighted code views. Removed unused component examples and Motion. The local production build emitted 15 assets totaling 1.55 MB, down from 337 assets totaling 11.48 MB in the proposed PR. These sizes include lazy-loaded grammars and fonts.
+
+| Check | Result |
+| --- | --- |
+| Docker backend | 95 passed, three opt-in live checks skipped, three dependency warnings. Tested against disposable PostgreSQL with pgvector. |
+| Migration | Schema check passed. A 201-character dependency name blocked downgrade without data loss. A compatible downgrade, upgrade and schema check then passed. |
+| Frontend | Nine tests passed, including clipboard and 422 handling. Build and lint passed. |
+| Chrome, Docker and Gemini | Both auth forms stayed usable on 422. The demo sent browser and Express exceptions, retrieved five documentation hits, completed a full scan with one finding and 97/100, and matched release v1.0.0. Gemini proposed an empty array in server.js on the first attempt. Static checks passed and history survived reload. Checked all seven sections at desktop, tablet and mobile widths. |
+| Python SDK live checks | Flask and Django passed. FastAPI captured and matched the incident but two chat requests failed. A repeat with diagnostic logging passed. The underlying provider error was not confirmed. |
+
+Generated patches were reviewed as static suggestions only. No generated patch was applied or executed.
+
 ## 2026-12-26 — Redesigned dashboard and live Gemini verification
 
 The [project shell](frontend/src/components/ProjectShell.tsx) replaces horizontal tabs with a collapsible sidebar, a mobile menu and a fluid workspace. The top bar contains the text-only brand, project selector and project creation. Sign out sits at the bottom of navigation. Incidents open in a drawer, with stacked rows on narrow screens. [Login and signup](frontend/src/components/AuthLayout.tsx) share the split layout, local Geist fonts and a diagnostic animation that respects reduced motion.
