@@ -2,6 +2,12 @@
 
 This log summarizes user-visible changes. See [commit history](https://github.com/nayanchellani/automated-bug-remediation/commits/main/) for individual changes.
 
+## Unreleased
+
+### Fixed
+
+- The dashboard no longer shows "Copied" when copying an API key, generated patch or diff fails. It shows an error with the text selected for manual copying, and ignores new copy clicks until the current copy finishes. Copying in dialogs also works over plain HTTP ([#4](https://github.com/nayanchellani/automated-bug-remediation/issues/4)).
+
 ## [0.1.0](https://github.com/nayanchellani/automated-bug-remediation/releases/tag/v0.1.0)
 
 ### Added

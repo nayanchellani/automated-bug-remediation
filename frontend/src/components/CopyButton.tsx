@@ -27,9 +27,10 @@ export function CopyButton({ id, text, label, className }: Props) {
   }, [result])
 
   const handleCopy = async (event: React.MouseEvent<HTMLButtonElement>) => {
-    const button = event.currentTarget
+    const copy = copyText(text, event.currentTarget)
+    if (!copy) return
     setResult(null)
-    setResult(await copyText(text, button) ? 'copied' : 'failed')
+    setResult(await copy ? 'copied' : 'failed')
   }
 
   const Icon = result === 'copied' ? Check : Copy

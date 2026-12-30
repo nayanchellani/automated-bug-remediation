@@ -41,3 +41,27 @@ test('reports failure and cleans up when every method fails', async () => {
     assert.deepEqual(calls.slice(-2), ['removed', 'refocused'])
   }
 })
+
+test('ignores a second copy until the first one finishes', async () => {
+  for (const succeeds of [true, false]) {
+    const writes = []
+    let finish
+    const { button } = setup({
+      writeText: (text) => new Promise((resolve, reject) => {
+        writes.push(text)
+        finish = succeeds ? resolve : () => reject(new Error('denied'))
+      }),
+      execCommand: () => false,
+    })
+    const first = copyText('first', button)
+    assert.equal(copyText('second', button), null)
+    assert.deepEqual(writes, ['first'])
+    finish()
+    assert.equal(await first, succeeds)
+
+    const third = copyText('third', button)
+    assert.deepEqual(writes, ['first', 'third'])
+    finish()
+    assert.equal(await third, succeeds)
+  }
+})
