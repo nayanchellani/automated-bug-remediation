@@ -2,6 +2,36 @@
 
 This log summarizes user-visible changes. See [commit history](https://github.com/nayanchellani/automated-bug-remediation/commits/main/) for individual changes.
 
+## Unreleased
+
+Rebuild the backend image after updating: `docker compose up -d --build`. The API applies migration `015_dependency_kind` on startup.
+
+### Added
+
+- `pnpm-lock.yaml` support (lockfile versions 6 and 9), including workspaces and transitive packages.
+- Configurable host ports for Docker Compose.
+
+### Changed
+
+- The dashboard uses shadcn components for the snapshot file tree, code blocks and the indexing checkbox. Code has syntax highlighting and copy buttons, and incidents highlight the failing line. The file tree supports the keyboard. Rebuild the frontend image to install the new packages.
+- The API and dashboard listen on 127.0.0.1 only. Set `BIND_ADDRESS` to change this.
+- Dependency audits name the cause, files and fix for unchecked packages. Local packages are listed separately. An audit based only on `package.json` is now partial, because transitive packages are not checked, so it no longer gives a health score.
+- New passwords need at least 8 characters. Existing accounts keep working. Emails match without case.
+
+### Fixed
+
+- The dashboard showed "Copied" when copying failed. It now confirms only real copies, and otherwise shows the text selected for manual copying. Copying in dialogs works over plain HTTP ([#4](https://github.com/nayanchellani/automated-bug-remediation/issues/4)).
+- Python source context could select a nested or earlier function. Long functions could let a repair edit code outside them.
+- Python repairs that introduce undefined names no longer pass static checks.
+- Events with NUL characters or out-of-range line numbers, and very long package names, versions or paths, caused server errors.
+- Scans hid that findings were cut off, and reported decorators, Flow types and exported TypeScript enums as errors.
+- Full scans never removed old audits and scans. Deleting a project left its source archives on disk.
+- Findings in folders that start with a dot were not matched to incidents.
+
+### Security
+
+- Login and registration are limited to 20 attempts per minute for each IP address, and login takes the same time for unknown emails.
+
 ## [0.1.0](https://github.com/nayanchellani/automated-bug-remediation/releases/tag/v0.1.0)
 
 ### Added

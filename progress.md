@@ -91,7 +91,7 @@ The [demo server](demo-app/server.js) now starts correctly and deliberately trig
 - Run `npx triage push --release BUILD_ID` with the same unique identifier as the SDK's `release`. The [CLI](sdk-node/bin/triage.js) reads ignore rules, creates a ZIP and uploads it with an optional release of up to 100 characters.
 - [Snapshot ingestion](backend/app/api/routers/snapshots.py) checks archive paths and limits uploads to 20 MiB compressed, 100 MiB uncompressed and 5,000 files. The server rebuilds new archives from allowed entries before hashing and storing them. Existing ZIPs were left unchanged.
 - The three newest snapshots are retained. Pruning preserves shared archives still referenced by retained snapshots. Owners can list snapshots and archive availability, view the latest tree and inspect dependencies.
-- The [manifest parser](backend/app/core/manifest_parser.py) prefers usable npm lockfiles in the same directory, handles nested installations and preserves distinct versions. Python requirements with extras retain exact pins. Ranges are not treated as installed versions.
+- The [manifest parser](backend/app/core/manifest_parser.py) prefers usable npm and pnpm lockfiles in the same directory or workspace, handles nested installations and preserves distinct versions. Python requirements with extras retain exact pins. Ranges are not treated as installed versions.
 
 ## Feature 4 — Dependency vulnerability audit
 
@@ -155,7 +155,7 @@ The Structure tab shows indexing status, retry for failures and semantic search.
 1. Resolve the source snapshot and target line. Gather the enclosing code and relevant documents.
 2. [LangGraph](backend/app/core/repair.py) coordinates up to three patch attempts. Pydantic validates the explanation and complete patched file. Invalid structured output gets one retry per generation.
 3. Reject unchanged patches and edits outside the enclosing source range. Without an enclosing symbol, restrict changes to the target line. Missing or invalid locations stop generation.
-4. Compare original and patched analyzer findings, accounting for shifted lines. Unrelated findings on unchanged lines no longer force edits. New findings, syntax errors and an unresolved targeted finding block a pass. Python uses compilation for syntax checks.
+4. Compare original and patched analyzer findings, accounting for shifted lines. Unrelated findings on unchanged lines no longer force edits. New findings, syntax errors and an unresolved targeted finding block a pass. Python uses compilation for syntax checks and pyflakes for new undefined names.
 5. Store the attempt, source reference, explanation and check result. Reviewable patches include a unified diff with the original trailing newline convention.
 
 | Result | Dashboard meaning |
@@ -168,7 +168,7 @@ The [diff helper](frontend/src/lib/replacement.ts) offers line replacement only 
 
 ## Feature 10 — Hardening and migrations
 
-Core hardening is in place. Production readiness remains open. The [migration directory](backend/alembic/versions) contains the schema history through revision 013.
+Core hardening is in place. Production readiness remains open. The [migration directory](backend/alembic/versions) contains the schema history through revision 015.
 
 | Revision | Change |
 | --- | --- |
@@ -179,6 +179,8 @@ Core hardening is in place. Production readiness remains open. The [migration di
 | 011 | Store snapshot releases and flag incidents grouped by release |
 | 012 | Store project model selections and encrypted provider credentials |
 | 013 | Separate upload and telemetry permissions. Existing keys default to telemetry. |
+| 014 | Track documentation indexing for each snapshot |
+| 015 | Mark local dependencies and allow long package names, versions and paths |
 
 ### Request safeguards
 
@@ -209,16 +211,13 @@ Core hardening is in place. Production readiness remains open. The [migration di
 
 | Area | Issue | Priority |
 |------|-------|----------|
+| Backend / dependencies | `yarn.lock`, `poetry.lock`, `uv.lock` and `bun.lock` are not read. | Medium |
 | SDK / permissions | Browser telemetry keys can still submit false events. Origin settings apply globally. | Medium |
 | Backend / ingest | Rate limits are per process. Multiple workers need a shared store and trusted proxy configuration. | Medium |
 | Backend / snapshots | Filename filtering cannot detect credentials embedded in source files. | Medium |
-| Backend / snapshots | Long package names, pinned versions or deep manifest paths can exceed database column lengths. | Medium |
-| Backend / snapshots | Deleting a project leaves its archive files in `storage/{project_id}/` | Medium |
-| Backend / auth | Emails are not lowercased. No server-side password length rule. Login returns early for unknown users (timing leak). Refresh tokens cannot be revoked and are not rotated | Medium |
-| Backend / auth | Argon2 hashing runs on the event loop and blocks other requests | Low |
+| Backend / auth | Refresh tokens cannot be revoked and are not rotated | Medium |
 | Backend / ingest | The fingerprint includes release but omits environment. Identical failures on the same release can still merge across staging and production. | Low |
 | Backend / fingerprint | The ID-stripping regex also rewrites ordinary words made only of letters a-f (for example "facade" and "decade" collapse to the same fingerprint) | Low |
-| Backend / analyzer | Decorators and Flow-annotated files are reported as syntax errors. An exported TypeScript `enum` is reported as `no-undef` | Medium |
 | Backend / db | Deleting a project loads all child rows through the ORM cascade | Low |
 | SDK / Node | Queued errors are lost on exit | Medium |
 | Infra | Containers run Uvicorn with `--reload` and the Vite development server. | Medium |
