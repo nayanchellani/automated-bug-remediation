@@ -1,11 +1,11 @@
 /**
- * @triage/sdk browser entry.
+ * triage-engine-sdk browser entry.
  *
  * Captures uncaught errors (`window` "error") and unhandled promise rejections in the
  * browser and posts them to /ingest/error, using the same payload shape as the Node SDK.
  * Never throws into the host page.
  *
- * Bundler usage:  import { init, captureException } from '@triage/sdk/browser'
+ * Bundler usage:  import { init, captureException } from 'triage-engine-sdk/browser'
  * Script tag:     <script src="/triage-browser.js"></script>  ->  window.Triage.init({...})
  *
  * NOTE: an API key shipped to a browser is public. Treat it as a write-only ingest key.

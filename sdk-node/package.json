@@ -1,13 +1,26 @@
 {
-  "name": "@triage/sdk",
+  "name": "triage-engine-sdk",
   "version": "0.1.0",
-  "description": "Official Node.js SDK for Triage Engine runtime error telemetry",
+  "description": "Error reporting for Node.js, Express and browsers with a source upload CLI for Triage Engine",
+  "license": "MIT",
+  "author": "Nayan Chellani",
+  "homepage": "https://github.com/nayanchellani/automated-bug-remediation/tree/main/sdk-node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nayanchellani/automated-bug-remediation.git",
+    "directory": "sdk-node"
+  },
+  "bugs": "https://github.com/nayanchellani/automated-bug-remediation/issues",
+  "keywords": ["triage", "error-tracking", "express", "browser", "telemetry"],
+  "engines": { "node": ">=18" },
+  "files": ["bin/triage.js", "dist/*.js", "dist/*.d.ts"],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
     "triage": "./bin/triage.js"
   },
   "scripts": {
+    "prepack": "npm run build",
     "build": "tsc && esbuild src/browser.ts --bundle --format=iife --global-name=Triage --target=es2018 --minify --outfile=dist/triage-browser.global.js",
     "test": "node test.js && node test-browser.js && node --test test-cli.js"
   },

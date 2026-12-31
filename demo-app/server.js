@@ -2,7 +2,7 @@ const fs = require('fs')
 const path = require('path')
 const express = require('express')
 const { transform } = require('sucrase')
-const { init, triageMiddleware, captureException } = require('@triage/sdk')
+const { init, triageMiddleware, captureException } = require('triage-engine-sdk')
 
 const app = express()
 const PORT = process.env.PORT || 3000
@@ -32,7 +32,7 @@ app.get('/Counter.jsx', (req, res) => {
 
 // Browser SDK bundle (built from sdk-node: `npm run build`)
 app.get('/triage-browser.js', (req, res) => {
-  res.sendFile(path.join(path.dirname(require.resolve('@triage/sdk')), 'triage-browser.global.js'))
+  res.sendFile(require.resolve('triage-engine-sdk/browser.global.js'))
 })
 
 // Public browser config. NOTE: an API key in the browser is public by design.
@@ -69,7 +69,7 @@ app.post('/api/counter/crash', (req, res) => {
 
 app.get('/info', (req, res) => {
   res.json({
-    message: 'Demo App is running with @triage/sdk integration!',
+    message: 'Demo App is running with triage-engine-sdk integration!',
     endpoints: [
       'POST /api/counter -> Throws RangeError when value > 5',
       'POST /api/counter/crash -> Trigger TypeError',

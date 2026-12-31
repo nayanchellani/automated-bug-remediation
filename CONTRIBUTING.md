@@ -27,7 +27,7 @@ python -m pip install ./sdk-python
 python -m unittest discover -s sdk-python/tests -v
 ```
 
-See [SDK instructions](sdk-python/README.md) for optional framework integrations.
+See [SDK instructions](sdk-python/README.md) for optional framework integrations. Maintainers can follow the [SDK release checklist](docs/sdk-releases.md) to package either SDK.
 
 ### Node and browser SDK
 

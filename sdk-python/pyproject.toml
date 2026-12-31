@@ -1,16 +1,32 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "triage-engine-sdk"
 version = "0.2.0"
 description = "Exception capture and source uploads for Triage Engine"
+readme = "README.md"
+authors = [{name = "Nayan Chellani"}]
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["triage", "error-tracking", "fastapi", "flask", "django"]
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+]
 requires-python = ">=3.10"
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/nayanchellani/automated-bug-remediation"
+Documentation = "https://github.com/nayanchellani/automated-bug-remediation/tree/main/sdk-python"
+Issues = "https://github.com/nayanchellani/automated-bug-remediation/issues"
 
 [project.scripts]
 triage = "triage.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["triage", "triage.*"]
+namespaces = false

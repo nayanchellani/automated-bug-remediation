@@ -71,10 +71,12 @@ In **API Keys & Telemetry**, create two keys for the same project. Migration 013
 
 - Set `TRIAGE_API_KEY` in the reporting app. Browser code exposes this key to visitors. It can report errors and validate the project.
 - Set `TRIAGE_UPLOAD_KEY` only in the terminal or CI job that pushes snapshots. Both CLIs require this separate key. The Node CLI also supports a local `.env` file. Never embed an upload key in frontend code.
-- Use the same unique release for the app and the upload. For Node, run `npx triage push --release BUILD_ID` from a project with `@triage/sdk` installed locally. The demo below calls the bundled CLI directly. For Python, follow the [SDK and FastAPI demo instructions](sdk-python/README.md).
+- Use the same unique release for the app and the upload. For Node, run `npx triage push --release BUILD_ID` from a project with `triage-engine-sdk` installed locally. The demo below calls the bundled CLI directly. For Python, follow the [SDK and FastAPI demo instructions](sdk-python/README.md).
 - Set `CORS_ORIGINS` in the backend for trusted dashboard origins only. Set `INGEST_ORIGINS` for browser telemetry. The defaults are `http://localhost:5173` and `http://localhost:3000` respectively. Separate multiple origins with commas.
 
 ## Capture your first error
+
+Both SDKs use the distribution name `triage-engine-sdk`. Once published, install with `npm install triage-engine-sdk` or `python -m pip install triage-engine-sdk`. The browser entry is `triage-engine-sdk/browser` and the Python import is `triage`. See the [JavaScript SDK](sdk-node/README.md) and [Python SDK](sdk-python/README.md) for setup. The demos below use the local checkout.
 
 Choose a demo for your preferred stack. Run the application separately from the four Compose services.
 

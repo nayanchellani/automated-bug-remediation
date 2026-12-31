@@ -912,10 +912,10 @@ export default function DashboardPage() {
                   <CodeBlock
                     className="max-w-md mx-auto text-left"
                     files={[
-                      { filename: '1. Install SDK', code: 'npm install @triage/sdk', language: 'bash' },
+                      { filename: '1. Install SDK', code: 'npm install triage-engine-sdk', language: 'bash' },
                       {
                         filename: '2. Add to server entry',
-                        code: "import { init } from '@triage/sdk'\ninit({ apiKey: process.env.TRIAGE_API_KEY })",
+                        code: "import { init } from 'triage-engine-sdk'\ninit({ apiKey: process.env.TRIAGE_API_KEY })",
                         language: 'typescript',
                       },
                     ]}

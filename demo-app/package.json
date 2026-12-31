@@ -1,13 +1,13 @@
 {
   "name": "demo-app",
   "version": "1.0.0",
-  "description": "Demo Express application showcasing @triage/sdk runtime error telemetry",
+  "description": "Demo Express application showcasing triage-engine-sdk runtime error telemetry",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
-    "@triage/sdk": "file:../sdk-node",
+    "triage-engine-sdk": "file:../sdk-node",
     "express": "^4.19.2",
     "sucrase": "^3.35.1"
   }

@@ -76,10 +76,10 @@ function Counter() {
     setStatus({ text: 'Reset.', error: false })
   }
 
-  // Server-side errors (captured by @triage/sdk in Node)
+  // Server-side errors (captured by triage-engine-sdk in Node)
   const crashServer = () => run(() => post('/api/counter/crash'))
 
-  // Browser-side errors (captured by the @triage/sdk browser entry)
+  // Browser-side errors (captured by the triage-engine-sdk browser entry)
   const throwInHandler = () => {
     const settings = undefined
     return settings.theme // TypeError thrown inside an event handler -> window "error"
