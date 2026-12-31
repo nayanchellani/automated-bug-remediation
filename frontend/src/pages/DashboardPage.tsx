@@ -3,6 +3,7 @@ import { CodeBlock } from '@/components/ui/code-block'
 import { CopyButton } from '../components/CopyButton'
 import { Dialog } from '../components/Dialog'
 import { ProjectShell, type Section } from '../components/ProjectShell'
+import { SdkSetup } from '../components/SdkSetup'
 import { SnapshotTree } from '../components/SnapshotTree'
 import { languageOf, parseCodeSlice } from '../lib/code'
 import { formatBytes } from '../lib/format'
@@ -899,27 +900,17 @@ export default function DashboardPage() {
                   Fetching incidents...
                 </div>
               ) : incidents.length === 0 ? (
-                <div className="p-10 text-center space-y-4">
+                <div className="px-3 py-8 sm:p-10 text-center space-y-4">
                   <div className="w-10 h-10 rounded-full bg-neutral-900 border border-border mx-auto flex items-center justify-center">
                     <Activity className="w-5 h-5 text-neutral-400" />
                   </div>
                   <div className="space-y-1">
                     <p className="text-sm font-medium text-neutral-300">Waiting for first event...</p>
                     <p className="text-xs text-neutral-400 max-w-md mx-auto leading-relaxed">
-                      Initialize the SDK in your codebase. Once an uncaught exception or crash occurs, it will automatically appear here.
+                      Choose your framework to install the SDK and start reporting errors.
                     </p>
                   </div>
-                  <CodeBlock
-                    className="max-w-md mx-auto text-left"
-                    files={[
-                      { filename: '1. Install SDK', code: 'npm install triage-engine-sdk', language: 'bash' },
-                      {
-                        filename: '2. Add to server entry',
-                        code: "import { init } from 'triage-engine-sdk'\ninit({ apiKey: process.env.TRIAGE_API_KEY })",
-                        language: 'typescript',
-                      },
-                    ]}
-                  />
+                  <SdkSetup />
                 </div>
               ) : (
                 <div className="overflow-x-auto">

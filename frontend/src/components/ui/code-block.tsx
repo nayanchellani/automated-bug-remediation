@@ -12,6 +12,8 @@ import { CopyButton } from '@/components/CopyButton'
 
 export type CodeBlockFile = {
   filename: string
+  /** Distinguish examples that share a tab label when switching frameworks. */
+  contentKey?: string
   code: string
   language?: BundledLanguage
   panelClassName?: string
@@ -243,7 +245,7 @@ function CodeBlock({
 
         {showCopy && activeFile && (
           <CopyButton
-            key={activeFile.filename}
+            key={activeFile.contentKey ?? activeFile.filename}
             iconOnly
             text={activeFile.code}
             label={`Copy ${activeFile.filename}`}
@@ -255,7 +257,7 @@ function CodeBlock({
       {/* Code pane – no copy button inside since header already has one */}
       {activeFile && (
         <CodeBlockPane
-          key={activeFile.filename}
+          key={activeFile.contentKey ?? activeFile.filename}
           code={activeFile.code}
           language={activeFile.language}
           showCopy={false}
