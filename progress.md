@@ -2,6 +2,14 @@
 
 The local demo now captures browser and server errors, matches them to uploaded source, and shows a Gemini repair in the dashboard. **Verification is static only.** A passing patch still needs human review and runtime tests before anyone applies it.
 
+## 2026-12-31 — Public SDKs and release automation
+
+- Published [npm 0.1.0](https://www.npmjs.com/package/triage-engine-sdk) and [PyPI 0.2.0](https://pypi.org/project/triage-engine-sdk/0.2.0/) as `triage-engine-sdk`. The downloaded npm archive, Python wheel and source archive matched the local builds by SHA-256. The browser import is `triage-engine-sdk/browser` and Python uses `import triage`.
+- Updated the demo, dashboard, package metadata, lockfiles, licenses and installation guides. The README links both registries and SDK CI through live badges. Reporting needs a telemetry key and a reachable backend. Automatic source matching also uses a release ID and a separately authorized snapshot upload.
+- Added independent [npm](.github/workflows/publish-node.yml) and [PyPI](.github/workflows/publish-python.yml) releases. Tags must match the manifest version and point to a commit on `main`. The GitHub environments restrict deployments to `sdk-node-v*` for `npm` and `sdk-python-v*` for `pypi`. Only the publishing jobs can request OIDC tokens.
+- Verified the Node and browser entry points, CLI upload and Express demo. Ten Python SDK tests passed with the installed wheel. Both Python archives passed strict Twine checks. [SDK CI](https://github.com/nayanchellani/automated-bug-remediation/actions/runs/52960626576) tested both packages and uploaded the artifacts. Workflow lint passed. Both tag checks accepted matching versions and rejected mismatches and commits outside main.
+- **Before the next release**, confirm the trusted publisher settings on both registries using the [release checklist](docs/sdk-releases.md). No live automated publication was attempted. Ordinary merges run CI without publishing.
+
 ## 2026-12-30 — PR #7 integration
 
 Integrated @pratyushnakli’s original commits on a separate branch. Preserved the overlapping-copy guard from #6 and resolved the changelog conflict. Added coverage checks for incomplete pnpm graphs, scope-aware TypeScript declarations, Python undefined-name comparisons, safe authentication errors and retention of standalone scans. Archive cleanup failures now reach the server log. Migration 015 stops before narrowing oversized values. See [rollback guidance](CHANGELOG.md#unreleased).
