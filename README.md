@@ -1,5 +1,9 @@
 # Triage Engine
 
+[![npm version](https://img.shields.io/npm/v/triage-engine-sdk?label=npm)](https://www.npmjs.com/package/triage-engine-sdk)
+[![PyPI version](https://img.shields.io/pypi/v/triage-engine-sdk?label=PyPI)](https://pypi.org/project/triage-engine-sdk/)
+[![SDK CI](https://github.com/nayanchellani/automated-bug-remediation/actions/workflows/sdk-ci.yml/badge.svg?branch=main)](https://github.com/nayanchellani/automated-bug-remediation/actions/workflows/sdk-ci.yml)
+
 Triage Engine connects runtime errors to the source version that produced them. It groups repeated failures, audits dependencies, scans source files and proposes a patch for a developer to review.
 
 **Verification is static only.** Triage never runs, applies or deploys a generated patch. Review the diff and run regression tests before merging.
@@ -76,7 +80,29 @@ In **API Keys & Telemetry**, create two keys for the same project. Migration 013
 
 ## Capture your first error
 
-Both SDKs use the distribution name `triage-engine-sdk`. Once published, install with `npm install triage-engine-sdk` or `python -m pip install triage-engine-sdk`. The browser entry is `triage-engine-sdk/browser` and the Python import is `triage`. See the [JavaScript SDK](sdk-node/README.md) and [Python SDK](sdk-python/README.md) for setup. The demos below use the local checkout.
+For an existing app, set `TRIAGE_API_KEY` to a telemetry key and `TRIAGE_URL` to your running API's base URL. Initialize the SDK once at startup. The browser entry is `triage-engine-sdk/browser`. Only expose a telemetry key to the browser.
+
+**[Node.js](sdk-node/README.md)** · `npm install triage-engine-sdk`
+
+```js
+const { init } = require('triage-engine-sdk')
+init({
+  apiKey: process.env.TRIAGE_API_KEY,
+  endpoint: process.env.TRIAGE_URL || 'http://localhost:8000',
+  release: process.env.TRIAGE_RELEASE,
+})
+```
+
+**[Python](sdk-python/README.md)** · `python -m pip install triage-engine-sdk`
+
+```python
+import os
+import triage
+
+triage.init(release=os.getenv("TRIAGE_RELEASE"))
+```
+
+Reporting works without a snapshot. For source matching, set `TRIAGE_RELEASE` to the same build ID used for the upload. Keep `TRIAGE_UPLOAD_KEY` in the upload job. Follow the framework guides below to capture exceptions handled by a web server. The demos use the local checkout.
 
 Choose a demo for your preferred stack. Run the application separately from the four Compose services.
 

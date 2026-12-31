@@ -2,7 +2,40 @@
 
 The npm and PyPI distributions share the name `triage-engine-sdk` and have independent versions. Keep the Python import `triage` and JavaScript browser subpath `triage-engine-sdk/browser`. Both packages provide a command named `triage`. Use `python -m triage.cli` for Python and the project's local `npx triage` for Node.
 
-Use PowerShell 7 at the repository root in a clean checkout. Review the version in each manifest before building. For a new npm version, refresh the SDK and demo lockfiles. Run [SDK tests](../CONTRIBUTING.md#check-the-affected-component) first. CI checks packages without publishing them.
+## Automated releases
+
+Before the first automated release, configure both registries to trust GitHub Actions for owner `nayanchellani` and repository `automated-bug-remediation`. Use these exact filenames and environments. The GitHub environments allow only their respective release tags.
+
+| Registry | Workflow filename | Environment | Tag pattern |
+| --- | --- | --- | --- |
+| [npm package settings](https://www.npmjs.com/package/triage-engine-sdk/access) | `publish-node.yml` | `npm` | `sdk-node-v*` |
+| [PyPI project publishing](https://pypi.org/manage/project/triage-engine-sdk/settings/publishing/) | `publish-python.yml` | `pypi` | `sdk-python-v*` |
+
+Enable the Publish permission for npm. Use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) and [PyPI trusted publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/) so GitHub can request short-lived credentials. No registry secrets are needed in the repository.
+
+1. Bump the selected version in `sdk-node/package.json` or `sdk-python/pyproject.toml`. For npm, refresh the SDK and demo lockfiles. Run [SDK tests](../CONTRIBUTING.md#check-the-affected-component) and merge the version change to `main`.
+2. Check that CI passed and the version is new. In PowerShell 7 at the repository root, run the following for **one** SDK. Pushing the tag triggers a public release.
+
+```powershell
+git fetch origin main
+# Choose node or python
+$sdk = 'node'
+if ($sdk -eq 'node') {
+    $version = (git show origin/main:sdk-node/package.json | ConvertFrom-Json).version
+} elseif ($sdk -eq 'python') {
+    $version = git show origin/main:sdk-python/pyproject.toml | python -c 'import sys,tomllib;print(tomllib.loads(sys.stdin.read())["project"]["version"])'
+} else { throw 'Unknown SDK' }
+if (-not $version) { throw 'Missing SDK version' }
+$tag = "sdk-$sdk-v$version"
+git tag $tag origin/main
+if ($LASTEXITCODE -eq 0) { git push origin "refs/tags/$tag" }
+```
+
+3. Check [Actions](https://github.com/nayanchellani/automated-bug-remediation/actions). The workflow verifies that the tagged commit belongs to the history of `main` and that the version matches. It builds and tests the selected SDK. A separate job publishes the tested files without checking out source. Branch pushes and pull requests only run CI.
+
+## Manual release fallback
+
+Use PowerShell 7 at the repository root in a clean checkout. Do not start a manual upload while an automated release is running for the same version.
 
 ## Build and inspect
 
